@@ -54,37 +54,44 @@ RSS / dev.to → MySQL → OpenAI 兼容 LLM → FastAPI + React 看板
 
 ```mermaid
 flowchart LR
-    subgraph F["抓取（无 LLM）"]
+    subgraph Fetch["抓取 · 无 LLM"]
         A1["SAP Community RSS"]
         A2["dev.to 标签流"]
     end
 
     subgraph DB["MySQL"]
-        M1[("articles")]
-        M2[("clusters / embeddings / signals")]
+        M1["articles"]
+        M2["clusters / signals"]
     end
 
-    subgraph P["LLM 流水线（OpenAI 兼容）"]
+    subgraph Pipe["LLM 流水线 · OpenAI 兼容"]
         C["classify<br/>分类 + 摘要 + 4 维评分"]
         AT["attention<br/>关注度 + 受众标签"]
         CL["cluster<br/>去重聚类"]
     end
 
-    subgraph S["SQLite"]
-        T[("workflows / tasks / attempts")]
+    subgraph Jobs["SQLite"]
+        T["workflows / tasks / attempts"]
     end
 
-    subgraph UI["前端（React + Vite）"]
+    subgraph App["前端 React + Vite"]
         W["看板 / 阅读 / 任务 / 早报"]
     end
 
+    API["FastAPI<br/>REST + SSE"]
+
     A1 --> M1
     A2 --> M1
-    M1 --> C --> AT --> CL --> M2
+    M1 --> C
+    C --> AT
+    AT --> CL
+    CL --> M2
     M1 --> M2
-    P --> T
-    F --> T
-    UI -->|"REST + SSE"| API["FastAPI"] --> DB
+    C --> T
+    A1 --> T
+    W --> API
+    API --> M1
+    API --> T
 ```
 
 - **抓取**定时入 `articles`（无 LLM，按源与主机限速）。
