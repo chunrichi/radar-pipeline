@@ -1,0 +1,37 @@
+[Unit]
+Description=Radar Pipeline classify (small continuous batches)
+After=network.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=@APP_DIR@/backend
+Environment="PATH=@APP_DIR@/backend/.venv/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="PYTHONPATH=@APP_DIR@/backend"
+# Live logs: a oneshot service's stdout is block-buffered when redirected, so
+# without this nothing appears in the log file until the run exits.
+Environment="PYTHONUNBUFFERED=1"
+# Drain loop, bounded by wall clock instead of a fixed batch count. The old
+# "3 batches of 20 per source per fire" made the per-window spend the sum of two
+# schedulers' fixed batches; `--deadline-s 1400` (below TimeoutStartSec) lets one
+# executor consume the window as fast as the plan allows and exit cleanly.
+#
+# `--only-with-body` is what "match the capture pace" means: quota is only spent
+# on rows whose original is already on disk, so classification can never outrun
+# radar-enrich. `--fallback-without-body` sweeps the rows whose body is
+# unfetchable, on the leaner body budget, `--upgrade-stale` re-scores rows that
+# were classified from a teaser and have since got their body, and
+# `--backfill-extract` finally re-runs the call for *legacy* rows that have a
+# body but no `content_summary` (bounded by `prompt_version IS NULL`, so each
+# row is attempted once and the pass retires itself). Each pass only runs when
+# the earlier ones found nothing, so new articles always keep quota priority.
+#
+# TimeoutStartSec used to be 2400s against a 30-minute timer: one stuck run
+# silently swallowed the next fire. Keep the unit's timeout below the interval.
+ExecStart=@VENV_PYTHON@ scripts/backfill_classify.py --batch 20 --only-with-body --fallback-without-body --upgrade-stale --backfill-extract --deadline-s 1400
+TimeoutStartSec=1500
+StandardOutput=append:/var/log/radar-classify.log
+StandardError=append:/var/log/radar-classify.log
+
+[Install]
+WantedBy=multi-user.target

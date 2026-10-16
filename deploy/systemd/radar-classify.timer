@@ -1,0 +1,21 @@
+[Unit]
+Description=Run radar classification in small batches, continuously
+
+# Classification is quota-bound, not time-bound: the Token Plan window is the
+# real limit and backfill_classify.py exits immediately (without an API call)
+# when data/quota_state.json says the window is exhausted. Running every 30
+# minutes therefore costs nothing when there is no budget, and drains the queue
+# as fast as the plan allows. The classify queue puts rows with a captured body
+# first, so this never outruns radar-enrich / radar-fetch.
+#
+# This timer is the *only* scheduled executor: the in-process app scheduler is
+# dormant by default (SCHEDULER_AUTORUN=0), so the per-window spend is no longer
+# the sum of two independent batch caps.
+[Timer]
+OnCalendar=*:10,40:00
+RandomizedDelaySec=120
+Persistent=true
+Unit=radar-classify.service
+
+[Install]
+WantedBy=timers.target

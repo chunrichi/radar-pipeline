@@ -1,0 +1,23 @@
+[Unit]
+Description=Radar Pipeline — build today's briefing audio (host script + TTS)
+After=network-online.target
+
+# 一份早报一次 LLM 主持稿调用 + 12 段 TTS（3 路并发 × 4 轮）≈ 60-90s，
+# 给到 5 分钟足够；离线/限流时最多耗到超时，由 timer 第二天再试。
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=@APP_DIR@/backend
+Environment="PATH=@APP_DIR@/backend/.venv/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="PYTHONPATH=@APP_DIR@/backend"
+Environment="PYTHONUNBUFFERED=1"
+ExecStart=@VENV_PYTHON@ scripts/build_briefing_audio.py --limit 12
+TimeoutStartSec=300
+StandardOutput=append:/var/log/radar-briefing-audio.log
+StandardError=append:/var/log/radar-briefing-audio.log
+
+# 不在失败时频繁重启：明天同一时间再试比立刻重试更便宜
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

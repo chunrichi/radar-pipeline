@@ -1,0 +1,31 @@
+[Unit]
+Description=Radar Pipeline source fetch (RSS + dev.to)
+After=network.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=@APP_DIR@/backend
+Environment="PATH=@APP_DIR@/backend/.venv/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="PYTHONPATH=@APP_DIR@/backend"
+# Live logs: a oneshot service's stdout is block-buffered when redirected, so
+# without this nothing appears in the log file until the run exits.
+Environment="PYTHONUNBUFFERED=1"
+# Discovery only — no LLM calls. Outbound requests are paced per host by
+# enrich._Pacer (1.5s global / 4s per host / 403 backoff) and the whole run
+# holds the cross-process fetch lock (enrich.network_guard), so a concurrent
+# fetch/enrich run skips instead of doubling the rate.
+# `--limit 100` matches the SAP RSS cap (sap_rss.FEED_COUNT): a smaller slice
+# threw away the widened window the count=100 parameter pays for. Requesting the
+# full window costs the same two HTTP requests.
+# Every run writes a `tasks` row per source, so the Jobs page shows timer runs
+# too (`radar.scheduler.record_run`).
+ExecStart=@VENV_PYTHON@ scripts/fetch_sources.py --days-lookback 30 --limit 100 --max-bodies 25
+# A first run can enqueue ~190 new posts; 25 body fetches keeps a normal run at
+# roughly 2-3 minutes. Raise the cap (or run the script by hand) to backfill.
+TimeoutStartSec=1800
+StandardOutput=append:/var/log/radar-fetch.log
+StandardError=append:/var/log/radar-fetch.log
+
+[Install]
+WantedBy=multi-user.target

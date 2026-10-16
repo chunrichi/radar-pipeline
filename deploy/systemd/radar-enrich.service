@@ -1,0 +1,24 @@
+[Unit]
+Description=Radar Pipeline original-content capture (Firecrawl/HTTP/site API)
+After=network.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=@APP_DIR@/backend
+Environment="PATH=@APP_DIR@/backend/.venv/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="PYTHONPATH=@APP_DIR@/backend"
+# Live logs: a oneshot service's stdout is block-buffered when redirected, so
+# without this nothing appears in the log file until the run exits.
+Environment="PYTHONUNBUFFERED=1"
+# Bodies only, no LLM: the Chinese extraction is now produced by the classify
+# call itself (content_summary), so spending quota here would duplicate it.
+# Queue: bodies first, then newest. Skips silently while another enrich process
+# (e.g. a bulk backfill) holds data/enrich.lock.
+ExecStart=@VENV_PYTHON@ scripts/backfill_enrich.py --limit 10 --max 20 --no-summary
+TimeoutStartSec=1800
+StandardOutput=append:/var/log/radar-enrich.log
+StandardError=append:/var/log/radar-enrich.log
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.venv/
+venv/
+_vendor/
+
+# Node
+node_modules/
+dist/
+
+# Secrets & local state
+.env
+.env.*
+!.env.example
+data/
+*.db
+*.sqlite
+*.log
+.DS_Store
+.vite/
+
+# Internal notes & scratch (kept on disk, never published)
+HANDOFF.md
+FRONTEND-PLAN.md
+DESIGN.md
+PRODUCT.md
+tmp/
+.agents/
+.claude/
+.impeccable/
+skills-lock.json

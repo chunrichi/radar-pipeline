@@ -1,0 +1,21 @@
+[Unit]
+Description=Radar Pipeline daily curation (mark junk, purge past grace window)
+After=network.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=@APP_DIR@/backend
+Environment="PATH=@APP_DIR@/backend/.venv/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="PYTHONPATH=@APP_DIR@/backend"
+# Live logs: a oneshot service's stdout is block-buffered when redirected, so
+# without this nothing appears in the log file until the run exits.
+Environment="PYTHONUNBUFFERED=1"
+# --apply is a soft delete (reversible); --purge removes only rows whose marker
+# is older than the grace window, so running this daily is safe.
+ExecStart=@VENV_PYTHON@ scripts/curate.py --apply --purge --grace-days 7
+StandardOutput=append:/var/log/radar-curate.log
+StandardError=append:/var/log/radar-curate.log
+
+[Install]
+WantedBy=multi-user.target

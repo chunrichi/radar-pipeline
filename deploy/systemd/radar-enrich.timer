@@ -1,0 +1,14 @@
+[Unit]
+Description=Run radar original-content capture 10 minutes after each Token Plan reset
+
+# MiniMax Token Plan 5h windows reset at 00:00 / 05:00 / 10:00 / 15:00 / 20:00
+# Asia/Shanghai (see QUOTA_RESET_HOURS). Running just after each boundary means
+# a fresh window is used for capture+summarize instead of racing classify.
+[Timer]
+OnCalendar=*-*-* 00,05,10,15,20:10:00
+RandomizedDelaySec=180
+Persistent=true
+Unit=radar-enrich.service
+
+[Install]
+WantedBy=timers.target

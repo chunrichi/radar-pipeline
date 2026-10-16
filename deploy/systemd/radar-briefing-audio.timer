@@ -1,0 +1,12 @@
+[Unit]
+Description=Generate today's briefing audio at 07:05 Beijing time
+
+# 07:05 在 Token Plan 第二个窗口（05:00 重置）之后，避免抢抓取/分类的额度。
+# `Persistent=true` + `OnCalendar=...05:00` 让错过的那天在重启后补一次。
+[Timer]
+OnCalendar=*-*-* 07:05:00 Asia/Shanghai
+Persistent=true
+Unit=radar-briefing-audio.service
+
+[Install]
+WantedBy=timers.target

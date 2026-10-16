@@ -1,0 +1,13 @@
+[Unit]
+Description=Run radar source fetch hourly
+
+# This timer is the scheduled executor: the in-process app scheduler is dormant
+# by default (SCHEDULER_AUTORUN=0), so there is exactly one hourly fetch.
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=300
+Persistent=true
+Unit=radar-fetch.service
+
+[Install]
+WantedBy=timers.target

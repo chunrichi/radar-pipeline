@@ -1,0 +1,11 @@
+[Unit]
+Description=Run radar curation once a day (04:20 + up to 5 min jitter)
+
+[Timer]
+OnCalendar=*-*-* 04:20:00
+RandomizedDelaySec=300
+Persistent=true
+Unit=radar-curate.service
+
+[Install]
+WantedBy=timers.target
