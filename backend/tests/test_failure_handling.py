@@ -221,6 +221,46 @@ def test_run_pass_cools_down_and_caps_failed_batches() -> None:
     assert sleeps == [60, 60], sleeps
 
 
+def test_backfill_discovers_sources_instead_of_hardcoding() -> None:
+    """A new source must not need a code edit before the drain loop sees it.
+
+    Vibe-Coding-Daily had 326 pending rows while every run iterated the old
+    hardcoded list, found 0 eligible and exited immediately.
+    """
+    mod = _load_backfill()
+    original = mod.mysql_engine
+
+    class _Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, *_a, **_k):
+            return self
+
+        def fetchall(self):
+            return [("Vibe-Coding-Daily",), ("SAP-RSS",)]
+
+    class _Engine:
+        def connect(self):
+            return _Cursor()
+
+    class _BrokenEngine:
+        def connect(self):
+            raise RuntimeError("no database")
+
+    try:
+        mod.mysql_engine = _Engine()
+        assert mod.all_sources() == ["SAP-RSS", "Vibe-Coding-Daily"]
+
+        mod.mysql_engine = _BrokenEngine()
+        assert "Vibe-Coding-Daily" in mod.all_sources()
+    finally:
+        mod.mysql_engine = original
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):

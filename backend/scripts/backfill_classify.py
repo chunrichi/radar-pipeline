@@ -219,6 +219,30 @@ def remaining(api: str, source: str, pass_: Pass) -> int:
     return int(n or 0)
 
 
+# Only used when the database cannot be read (or is empty). Keep this list in
+# sync with the fetchers, but do not treat it as the source of truth: a source
+# added later (Vibe-Coding-Daily was one) was invisible to the hardcoded list,
+# so the timer and the "开始回填" button drained nothing and exited immediately.
+_FALLBACK_SOURCES = ["SAP-RSS", "Vibe-Coding", "Vibe-Coding-Daily",
+                     "SAP-AI", "Blog", "Technology"]
+
+
+def all_sources() -> list[str]:
+    """Every source that actually has rows, discovered from the database."""
+    try:
+        with mysql_engine.connect() as c:
+            rows = c.execute(text(
+                "SELECT DISTINCT source FROM articles "
+                "WHERE source IS NOT NULL AND source <> '' ORDER BY source"
+            )).fetchall()
+        found = sorted({str(r[0]) for r in rows if r[0]})
+        if found:
+            return found
+    except Exception as e:
+        print(f"  ! could not list sources from DB ({e}); using built-in list")
+    return list(_FALLBACK_SOURCES)
+
+
 def _sleep_until_reset(qs: dict) -> bool:
     """Wait out the quota window when the reset is inside our deadline."""
     from radar import clock
@@ -331,7 +355,9 @@ def _run_pass(args, pass_: Pass) -> int:
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--api", default="http://127.0.0.1:9090")
-    p.add_argument("--sources", nargs="+", default=["SAP-RSS", "Vibe-Coding", "SAP-AI", "Blog", "Technology"])
+    p.add_argument("--sources", nargs="+", default=None,
+                   help="restrict to these sources (default: every source "
+                        "present in the articles table)")
     p.add_argument("--batch", type=int, default=20)
     p.add_argument("--max-rows", type=int, default=0,
                    help="stop after this many processed rows (0 = no cap)")
@@ -370,6 +396,12 @@ def main():
                         "failed batches; the next timer fire retries them")
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
+
+    if not args.sources:
+        # Discover sources instead of carrying a hardcoded list. The old default
+        # omitted Vibe-Coding-Daily, so 326 pending rows were visible in the UI
+        # but every backfill run finished in under a second with 0 processed.
+        args.sources = all_sources()
 
     global DEADLINE
     if args.deadline_s > 0:
