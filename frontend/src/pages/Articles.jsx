@@ -9,6 +9,7 @@ import {
   Loading,
   PageHead,
   getSessionId,
+  readingPeers,
   useApi,
   useScrollMemory,
 } from '../ui'
@@ -107,7 +108,8 @@ export default function Articles() {
   // URL 仍然是筛选的唯一真源，选择即写回。
   const meta = TABS.find((t) => t.id === tab) || TABS[0]
 
-  // 手机上 tabs 与筛选折成一行；桌面端由 CSS 忽略这个开关。
+  // 手机上筛选面板默认收起；视图 tab 常显 —— 它们是"看哪一栏"，不是筛选，
+  // 不该被折进「筛选」后面（手机上曾经一个字一行竖排，等于没有入口）。
   const [chromeOpen, setChromeOpen] = useState(false)
 
   // 来源选项来自 API，不再硬编码（硬编码会与真实来源漂移）。
@@ -174,14 +176,26 @@ export default function Articles() {
   }, [data, isSearch])
 
   const filtersActive = Boolean(source || category || q || unread || starred || isSearch)
-  const activeFilters = [source, category, q, (unread ? '未读' : ''), (starred ? '收藏' : '')]
-    .filter(Boolean).length
+  // 筛选按钮上的数字只数面板里的条件；「只看未读」有自己的开关，不再重复计。
+  const panelFilters = [source, category, q, starred].filter(Boolean).length
 
-  // 回到列表时接回原来的位置（离开时记，加载出内容后再恢复）。
-  useScrollMemory(
-    `radar-scroll:${location.pathname}${location.search}`,
-    items.length > 0,
-  )
+  // 本轮可见条目的顺序随链接交给详情页，让它在原地翻上一篇/下一篇。
+  const peers = useMemo(() => readingPeers(items), [items])
+
+  /**
+   * 回到列表时接回原来的位置（离开时记，加载出内容后再恢复）。key 按"视图"
+   * 算，不含 `n`：点「加载更多」只是同一次阅读往下翻，若把 n 算进 key，加 50
+   * 条会被当成换了个视图而跳回顶部。
+   */
+  const scrollKey = useMemo(() => {
+    const view = new URLSearchParams(params)
+    view.delete('n')
+    const canonical = new URLSearchParams(
+      [...view.entries()].sort(([a], [b]) => a.localeCompare(b)),
+    )
+    return `radar-scroll:${location.pathname}?${canonical}`
+  }, [params, location.pathname])
+  useScrollMemory(scrollKey, items.length > 0)
 
   return (
     <>
@@ -192,21 +206,8 @@ export default function Articles() {
         phoneLean
       />
 
-      {/* 手机上控制区折成一行，把首屏让给第一条目；桌面端只是原来的两行。 */}
-      <button
-        className="chrome-toggle"
-        type="button"
-        aria-expanded={chromeOpen}
-        onClick={() => setChromeOpen((v) => !v)}
-      >
-        <span>
-          视图：{meta.label}
-          {activeFilters > 0 && ` · ${activeFilters} 个筛选`}
-        </span>
-        <span className="chrome-toggle-cta">{chromeOpen ? '收起' : '筛选'}</span>
-      </button>
-
-      <div className="view-chrome" data-open={chromeOpen || undefined}>
+      {/* 视图 tabs 永远在场：手机上横向滚动，右侧是「只看未读」与「筛选」。 */}
+      <div className="reading-bar">
         <nav className="tabs" aria-label="阅读视图">
           {TABS.map((t) => {
             const next = new URLSearchParams(params)
@@ -217,7 +218,6 @@ export default function Articles() {
                 className="tab"
                 to={`/articles?${next}`}
                 aria-current={t.id === tab ? 'page' : undefined}
-                onClick={() => setChromeOpen(false)}
               >
                 {t.label}
               </Link>
@@ -225,6 +225,31 @@ export default function Articles() {
           })}
         </nav>
 
+        {/* 已读条目不再挡路：手机上一键「只看未读」，不用翻进筛选面板。 */}
+        <button
+          type="button"
+          className="quick-toggle"
+          aria-pressed={unread}
+          title="只看本设备还没打开过的条目"
+          onClick={() => setParam('unread', unread ? '' : '1')}
+        >
+          只看未读
+        </button>
+
+        <button
+          type="button"
+          className="filter-toggle"
+          aria-expanded={chromeOpen}
+          aria-controls="reading-filters"
+          title={chromeOpen ? '收起筛选' : '展开筛选'}
+          onClick={() => setChromeOpen((v) => !v)}
+        >
+          筛选
+          {panelFilters > 0 && <span className="filter-count">{panelFilters}</span>}
+        </button>
+      </div>
+
+      <div className="view-chrome" id="reading-filters" data-open={chromeOpen || undefined}>
         <div className="filters">
           <div className="field grow search-field">
             <label className="field-label" htmlFor="f-q">
@@ -386,6 +411,7 @@ export default function Articles() {
                     className="row row-cluster"
                     key={c.cluster_key}
                     to={`/articles/${c.best.id}`}
+                    state={{ from: location.pathname + location.search }}
                   >
                     <span className="row-name">
                       {c.cluster_label || c.cluster_key}
@@ -422,7 +448,13 @@ export default function Articles() {
             <>
               <div className="rows">
                 {items.map((a, i) => (
-                  <Entry key={a.id} article={a} index={i + 1} />
+                  <Entry
+                    key={a.id}
+                    article={a}
+                    index={i + 1}
+                    peers={peers}
+                    peersLabel={meta.label}
+                  />
                 ))}
               </div>
               <More
@@ -450,6 +482,8 @@ function SearchResults({ items, q, ai, meta, activeFilters, onClear }) {
   const engine = meta?.engine || 'like'
   const terms = meta?.terms || []
   const blocked = !!meta?.quotaBlocked
+  // 搜索命中也是一份有序结果：在详情里可以直接顺着翻，顺序与这里一致。
+  const peers = readingPeers(items)
   // `rewritten` 是后端 AI 搜索返回的「模型把 q 改写成了什么」；fallback
   // 到 q 自己——没有改写就显示原值，避免「→ →」这种空箭头。
   const rewritten = meta?.rewritten || (ai ? q : null)
@@ -507,7 +541,13 @@ function SearchResults({ items, q, ai, meta, activeFilters, onClear }) {
       ) : (
         <div className="rows">
           {items.map((a, i) => (
-            <Entry key={a.id} article={a} index={i + 1} />
+            <Entry
+              key={a.id}
+              article={a}
+              index={i + 1}
+              peers={peers}
+              peersLabel={ai ? 'AI 搜索' : '搜索结果'}
+            />
           ))}
         </div>
       )}

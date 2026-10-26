@@ -167,8 +167,9 @@ python scripts/backfill_enrich.py --limit 20                    # 抓正文（Fi
 |---|---|---|
 | `LLM_BASE_URL` | `https://api.minimaxi.com/v1` | OpenAI 兼容端点 |
 | `LLM_API_KEY` | — | 必填 |
-| `LLM_MODEL` | `MiniMax-M3` | 模型名 |
-| `LLM_ANTHROPIC_BASE_URL` | `https://api.minimaxi.com/anthropic` | 支持 prompt caching 的兼容端点（命中缓存约省 80% 输入成本） |
+| `LLM_MODEL` | `MiniMax-M3.1-Flash` | 模型名（1M 上下文、原生多模态；切回 `MiniMax-M3` 也兼容） |
+| `LLM_THINKING_EFFORT` | `max` | 思考深度：`low` / `medium` / `high` / `xhigh` / `max`，空值 = 不发送。OpenAI 兼容端点发 `reasoning_effort`，Anthropic 兼容端点发 `output_config.effort`（仅 M3.1-Flash 生效；M3.1-Flash 不支持关闭思考） |
+| `LLM_ANTHROPIC_BASE_URL` | `https://api.minimaxi.com/anthropic` | 支持 prompt caching 的兼容端点（命中缓存约省 90% 输入成本） |
 | `LLM_USE_ANTHROPIC_CACHE` | `1` | 设为 `0` 关闭缓存路径 |
 | `DB_HOST` / `DB_PORT` / `DB_USER` / `DB_PASSWORD` / `DB_NAME` | `127.0.0.1` / `3306` / `radar` / — / `radar` | MySQL 连接 |
 | `SQLITE_PATH` | `backend/data/radar.db` | 任务库；服务器上建议写绝对路径 |
@@ -194,7 +195,7 @@ python scripts/backfill_enrich.py --limit 20                    # 抓正文（Fi
 |---|---|
 | `scripts/init_db.py` | 全新安装建表（幂等） |
 | `scripts/fetch_sources.py` | 跑一遍所有抓取器（无 LLM） |
-| `scripts/backfill_classify.py` | 分类/重评回填；支持 `--only-with-body`、`--upgrade-stale`、`--deadline-s`、`--wait-for-reset` |
+| `scripts/backfill_classify.py` | 分类/重评回填；支持 `--only-with-body`、`--upgrade-stale`、`--deadline-s`、`--wait-for-reset`、`--failure-cooldown-s`、`--max-failed-batches` |
 | `scripts/backfill_enrich.py` | 抓正文 + 落地 markdown 镜像 |
 | `scripts/backfill_scores.py` | 词法重算话题热度与新颖度（免费、不花额度） |
 | `scripts/backfill_pub_dates.py` | 修复缺失 / 错误的发布时间 |

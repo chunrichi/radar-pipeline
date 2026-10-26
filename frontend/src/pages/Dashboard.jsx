@@ -1,6 +1,17 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
-import { Divider, Entry, Empty, Failed, Loading, PageHead, useApi, n, day } from '../ui'
+import { Link, useLocation } from 'react-router-dom'
+import {
+  Divider,
+  Entry,
+  Empty,
+  Failed,
+  Loading,
+  PageHead,
+  readingPeers,
+  useApi,
+  n,
+  day,
+} from '../ui'
 
 /**
  * 全局状态 — the operator's first read.
@@ -9,6 +20,7 @@ import { Divider, Entry, Empty, Failed, Loading, PageHead, useApi, n, day } from
  * the backlog scale in the 来源 band, then the entries themselves.
  */
 export default function Dashboard() {
+  const location = useLocation()
   const sidebar = useApi('/api/sidebar', { interval: 20000 })
   const stats = useApi('/api/stats', { interval: 60000 })
   // 「最近条目」就该是最新发布的：for-you 其实是全库 rank 排序（和早报踩过
@@ -35,6 +47,9 @@ export default function Dashboard() {
   const head = byCat.slice(0, 10)
   const tailCount = byCat.slice(10).reduce((s, c) => s + c.n, 0)
   const tailLabels = byCat.length - head.length
+
+  // 「最近条目」这一栏的可见顺序，随链接交给详情页翻页用。
+  const recentPeers = readingPeers(forYou.data || [])
 
   return (
     <>
@@ -107,7 +122,13 @@ export default function Dashboard() {
         ) : (
           <div className="rows">
             {(forYou.data || []).map((a, i) => (
-              <Entry key={a.id} article={a} index={i + 1} />
+              <Entry
+                key={a.id}
+                article={a}
+                index={i + 1}
+                peers={recentPeers}
+                peersLabel="最近条目"
+              />
             ))}
           </div>
         )}
@@ -123,7 +144,12 @@ export default function Dashboard() {
           </Divider>
           <div className="rows">
             {clusters.data.map((c) => (
-              <Link className="row row-cluster" key={c.cluster_key} to={`/articles/${c.best.id}`}>
+              <Link
+                className="row row-cluster"
+                key={c.cluster_key}
+                to={`/articles/${c.best.id}`}
+                state={{ from: location.pathname + location.search }}
+              >
                 <span className="row-name">
                   {c.cluster_label || c.cluster_key}
                   <span className="row-sub">{c.best.title}</span>

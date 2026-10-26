@@ -1,9 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { Divider, Failed, Icon, Loading, Pill, Scores, day, getSessionId, n } from '../ui'
 
 /**
  * 文章详情 — the entry, plus everything the model decided about it.
+ *
+ * 阅读是一个循环：从列表点开一条，读完接着读下一条。为了让这个循环不必
+ * 每次退列表再找位置，列表把「点进来时那一屏条目的顺序」随链接带进来
+ * （`peers`）；详情页据此给出 上一篇/下一篇（页首 + 文末）与键盘 ←/→。
+ * 直接打开详情（没有来源列表）时这些控件不出现，页面保持原样。
  *
  * Reading behaviour is reported here (view / dwell / star). It is the
  * reason the ranking is personal, so it is wired carefully: the
@@ -16,11 +21,13 @@ export default function ArticleDetail() {
   const { id } = useParams()
   const location = useLocation()
   const nav = useNavigate()
-  const [article, setArticle] = useState(null)
+  // `detail` remembers which id it belongs to: a flip changes the route param
+  // a render before the new fetch settles, and the previous article must never
+  // be shown under the new URL (that is what a plain `article` state does).
+  const [detail, setDetail] = useState({ id: null, article: null, error: null })
   const [siblings, setSiblings] = useState([])
   // 「同分类其它 N 条」 —— cluster_hint 缺失时的 fallback，不让 section 直接消失
   const [relatedByCat, setRelatedByCat] = useState([])
-  const [error, setError] = useState(null)
   // The button's state belongs to the server: it is hydrated from the
   // article payload and only flipped optimistically *after* a write that is
   // then confirmed. Locally guessing `false` on mount is what made a saved
@@ -31,22 +38,93 @@ export default function ArticleDetail() {
   const session = useRef(getSessionId())
   const openedAt = useRef(Date.now())
 
+  const article = detail.id === id ? detail.article : null
+  const error = detail.id === id ? detail.error : null
+
   /**
    * 从哪来回哪去：Entry 把列表的 URL（含 tab 与筛选）随链接带过来，所以
    * 返回不会把读者丢到一个默认视图里。直接打开详情（没有来源）时回阅读。
    */
   const from = location.state?.from
-  const backLabel = !from || from.startsWith('/articles')
+  const backLabel = !from
     ? '返回阅读'
-    : from.startsWith('/briefing')
-      ? '返回早报'
-      : '返回'
-  const goBack = () => nav(from || '/articles')
+    : from.startsWith('/articles')
+      ? '返回阅读'
+      : from.startsWith('/briefing/archive')
+        ? '返回往期'
+        : from.startsWith('/briefing')
+          ? '返回早报'
+          : from.startsWith('/dashboard')
+            ? '返回全局'
+            : '返回'
+  const goBack = useCallback(() => nav(from || '/articles'), [nav, from])
+
+  /**
+   * 翻页的上下文完全来自列表：`peers` 是那一屏条目的有序 id + 标题，
+   * `peersLabel` 说明这是哪份顺序（推荐 / 热门 / 今日早报…）。它住在
+   * router state 而不是 URL 里 —— 顺序是列表的临时上下文，不该进地址栏；
+   * 又因为 state 由 history entry 携带，刷新详情页也还能继续翻。
+   *
+   * 当前 id 不在 peers 里（例如从「同话题」跳到一篇不在本屏的版本）时
+   * pager 为 null：宁可不显示，也不拿错误的邻居糊弄。
+   */
+  const pager = useMemo(() => {
+    const peers = location.state?.peers
+    if (!Array.isArray(peers) || peers.length < 2) return null
+    const index = peers.findIndex((p) => p && String(p.id) === String(id))
+    if (index < 0) return null
+    return {
+      peers,
+      index,
+      label: typeof location.state?.peersLabel === 'string' ? location.state.peersLabel : '',
+      prev: index > 0 ? peers[index - 1] : null,
+      next: index < peers.length - 1 ? peers[index + 1] : null,
+    }
+  }, [location.state, id])
+
+  // 翻页用 replace 而不是 push：阅读循环的「后退」是回到它出发的那份列表，
+  // 页内的 上一篇 已经承担了往回翻。这样翻十篇也不会在历史里堆十条记录。
+  const flipTo = useCallback(
+    (targetId) => {
+      if (targetId == null) return
+      nav(`/articles/${targetId}`, { replace: true, state: location.state })
+    },
+    [nav, location.state],
+  )
+
+  // 从列表中部点进详情、或在详情里翻页：都从新页面的顶部开始读。
+  useEffect(() => {
+    window.scrollTo(0, 0)
+  }, [id])
+
+  // ←/→ 翻页：键盘读者不必把手指移到按钮上。输入控件里不劫持。
+  useEffect(() => {
+    if (!pager) return undefined
+    const onKey = (e) => {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+      const t = e.target
+      if (
+        t &&
+        typeof t.closest === 'function' &&
+        t.closest('input, textarea, select, [contenteditable="true"]')
+      ) {
+        return
+      }
+      if (e.key === 'ArrowLeft' && pager.prev) {
+        e.preventDefault()
+        flipTo(pager.prev.id)
+      } else if (e.key === 'ArrowRight' && pager.next) {
+        e.preventDefault()
+        flipTo(pager.next.id)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [pager, flipTo])
 
   useEffect(() => {
     let alive = true
-    setArticle(null)
-    setError(null)
+    setDetail({ id, article: null, error: null })
     setSiblings([])
     setRelatedByCat([])
     setStarred(false)
@@ -58,10 +136,10 @@ export default function ArticleDetail() {
     const sid = session.current
     const qs = sid ? `?session=${encodeURIComponent(sid)}` : ''
     fetch(`/api/articles/${id}${qs}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(`HTTP ${r.status}`)))
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((a) => {
         if (!alive) return
-        setArticle(a)
+        setDetail({ id, article: a, error: null })
         setStarred(a?.starred === true)
         openedAt.current = Date.now()
         sendSignal(session.current, id, 'view')
@@ -87,7 +165,7 @@ export default function ArticleDetail() {
             .catch(() => alive && setRelatedByCat([]))
         }
       })
-      .catch((e) => alive && setError(e.message || String(e)))
+      .catch((e) => alive && setDetail({ id, article: null, error: e.message || String(e) }))
 
     return () => {
       alive = false
@@ -104,17 +182,62 @@ export default function ArticleDetail() {
     }
   }, [id])
 
+  /**
+   * 页首的一行：返回 + 翻页。它必须在读取中/读取失败时也在 —— 翻页控件
+   * 如果跟着正文一起消失，翻到一篇抓取失败的文章就再也翻不动了。
+   */
+  const readingNav = (
+    <div className="detail-nav">
+      <button type="button" className="detail-back linklike" onClick={goBack}>
+        ← {backLabel}
+      </button>
+      {pager && (
+        <div
+          className="detail-pager"
+          role="group"
+          aria-label={`翻页：第 ${pager.index + 1} 篇，共 ${pager.peers.length} 篇`}
+        >
+          <button
+            type="button"
+            className="pager-step"
+            onClick={() => flipTo(pager.prev?.id)}
+            disabled={!pager.prev}
+            title={pager.prev ? `上一篇：${pager.prev.title}` : '已经是第一篇'}
+          >
+            ← 上一篇
+          </button>
+          <span className="pager-pos num" aria-hidden="true">
+            {pager.index + 1} / {pager.peers.length}
+          </span>
+          <button
+            type="button"
+            className="pager-step"
+            onClick={() => flipTo(pager.next?.id)}
+            disabled={!pager.next}
+            title={pager.next ? `下一篇：${pager.next.title}` : '已经是最后一篇'}
+          >
+            下一篇 →
+          </button>
+        </div>
+      )}
+    </div>
+  )
+
   if (error)
     return (
       <>
-        <button type="button" className="detail-back linklike" onClick={goBack}>
-          ← {backLabel}
-        </button>
+        {readingNav}
         <Failed what="这篇文章" error={error} />
       </>
     )
 
-  if (!article) return <Loading>读取文章中…</Loading>
+  if (!article)
+    return (
+      <>
+        {readingNav}
+        <Loading>读取文章中…</Loading>
+      </>
+    )
 
   const opts = Array.isArray(article.category_options) ? article.category_options : []
   const audience = Array.isArray(article.audience_tags) ? article.audience_tags : []
@@ -146,9 +269,14 @@ export default function ArticleDetail() {
 
   return (
     <>
-      <button type="button" className="detail-back linklike" onClick={goBack}>
-        ← {backLabel}
-      </button>
+      {readingNav}
+
+      {/* 翻页是本页唯一会变的位置事实：读屏用户需要被告知「现在是第几篇」。 */}
+      {pager && (
+        <p className="sr-only" role="status">
+          第 {pager.index + 1} 篇，共 {pager.peers.length} 篇：{article.title}
+        </p>
+      )}
 
       <div className="detail-source">
         <span>{article.source}</span>
@@ -282,7 +410,12 @@ export default function ArticleDetail() {
           <Divider name="同话题的其他版本" count={`${siblings.length} 篇`} />
           <div className="rows">
             {siblings.map((s) => (
-              <Link className="row row-rule" key={s.id} to={`/articles/${s.id}`}>
+              <Link
+                className="row row-rule"
+                key={s.id}
+                to={`/articles/${s.id}`}
+                state={location.state}
+              >
                 <span className="row-name">
                   {s.title}
                   <span className="row-sub">
@@ -308,7 +441,12 @@ export default function ArticleDetail() {
           </Divider>
           <div className="rows">
             {relatedByCat.map((s) => (
-              <Link className="row row-rule" key={s.id} to={`/articles/${s.id}`}>
+              <Link
+                className="row row-rule"
+                key={s.id}
+                to={`/articles/${s.id}`}
+                state={location.state}
+              >
                 <span className="row-name">
                   {s.title}
                   <span className="row-sub">
@@ -330,9 +468,59 @@ export default function ArticleDetail() {
           <pre className="source-text">{article.content || article.summary}</pre>
         </details>
       )}
+
+      {/* 文末的翻页：读完一篇之后，下一篇就在手指下面，而不是要退回列表。 */}
+      {pager && <ReadingFoot pager={pager} onFlip={flipTo} onBack={goBack} />}
     </>
   )
 }
+
+/* ------------------------------------------------------------------ */
+
+/**
+ * 文末的「继续读」：两边各给一个方向和标题，中间是这份顺序里的位置。
+ * 到最后一条时右侧变成「回列表继续阅读」—— 列表里的「加载更多」是同一
+ * 份顺序的下一段，假装还有下一篇比说清楚更糟。
+ */
+function ReadingFoot({ pager, onFlip, onBack }) {
+  const { prev, next, peers, index, label } = pager
+  return (
+    <nav className="detail-continue" aria-label="继续阅读">
+      <p className="detail-continue-pos">
+        {label && <>按「{label}」顺序 · </>}第 <span className="num">{index + 1}</span> 篇 / 共{' '}
+        {peers.length} 篇
+      </p>
+      <div className="detail-continue-nav">
+        <button
+          type="button"
+          className="continue-step"
+          onClick={() => prev && onFlip(prev.id)}
+          disabled={!prev}
+        >
+          <span className="continue-dir">← 上一篇</span>
+          <span className="continue-title">{prev ? prev.title : '已经是第一篇'}</span>
+        </button>
+        {next ? (
+          <button
+            type="button"
+            className="continue-step continue-next"
+            onClick={() => onFlip(next.id)}
+          >
+            <span className="continue-dir">下一篇 →</span>
+            <span className="continue-title">{next.title}</span>
+          </button>
+        ) : (
+          <button type="button" className="continue-step continue-next" onClick={onBack}>
+            <span className="continue-dir">已是最后一条</span>
+            <span className="continue-title">回列表继续阅读 →</span>
+          </button>
+        )}
+      </div>
+    </nav>
+  )
+}
+
+/* ------------------------------------------------------------------ */
 
 /**
  * One honest line about whether the original body is actually on disk.

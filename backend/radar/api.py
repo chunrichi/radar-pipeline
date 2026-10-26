@@ -17,6 +17,7 @@ End-to-end surface for the v3 stack:
   POST /api/workflows/trigger/{id}
   GET  /api/tasks?limit=&status=&source=  - recent tasks
   GET  /api/tasks/{id}                    - task + its attempts + items
+  POST /api/tasks/{id}/retry              - re-run this task's failed items
   GET  /api/tasks/{id}/stream             - SSE
   POST /api/classify
   POST /api/fetch
@@ -69,6 +70,7 @@ from .db import sqlite_session, mysql_session
 from . import clock
 from .models import Task, Attempt, AttemptItem
 from . import fetchers, attention, clusterer, curation, enrich, schema
+from . import retry
 from . import analytics
 from . import scheduler as sched
 import radar as pl
@@ -446,11 +448,37 @@ def workflows_patch_rule(rule_id: str, patch: RulePatch):
 
 @app.post("/api/workflows/trigger/{rule_id}")
 def workflows_trigger(rule_id: str):
-    try:
-        task_id = sched.trigger_now(rule_id)
-    except KeyError:
+    state = sched.load_rules()
+    rule = next((r for r in state["rules"] if r["id"] == rule_id), None)
+    if not rule:
         raise HTTPException(404, f"rule not found: {rule_id}")
-    return {"task_id": task_id}
+
+    # Manual triggers used to bypass the quota gate the scheduler tick applies:
+    # clicking Run on a classify rule during a spent Token Plan created a batch
+    # whose every item failed with 2067. Refuse up front, with the same shape
+    # the classify endpoint returns, so the UI can say when the window resets.
+    from .classifier import read_quota_state
+    qs = read_quota_state()
+    if qs and sched.quota_applies(rule):
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "quota_exhausted": True,
+                "kind": qs["kind"],
+                "code": qs["code"],
+                "reset_at": qs["reset_at"],
+                "message": qs["message"],
+            },
+        )
+
+    task_id = sched.trigger_now(rule_id)
+    if not task_id:
+        # classify returns 0 when the queue is empty. That is a no-op, not a
+        # failure: say so instead of making the UI guess between quota window
+        # and "被错峰窗口挡住".
+        return {"task_id": 0, "noop": True,
+                "message": f"规则 {rule_id} 没有可处理的数据，本次未提交任务。"}
+    return {"task_id": task_id, "message": f"已按规则 {rule_id} 提交任务 #{task_id}。"}
 
 
 # ----- Task / attempt API -----
@@ -544,6 +572,25 @@ def get_task(task_id: int):
     }
 
 
+@app.post("/api/tasks/{task_id}/retry")
+def retry_task_endpoint(task_id: int):
+    """Re-run one failed task from its own record.
+
+    The UI's failure inbox knows only the task row, so this is the endpoint it
+    should call. Rebuilding the run here (same source, same stage, same selection
+    mode, only the articles whose item failed) is what stops a Vibe-Coding
+    failure from being retried against SAP-RSS with `require_content=True` — the
+    old path that answered "no pending articles for this source/filter".
+    """
+    try:
+        outcome = retry.retry_task(task_id)
+    except retry.TaskNotFound as e:
+        raise HTTPException(404, str(e))
+    except retry.RetryNotPossible as e:
+        raise HTTPException(409, detail=e.detail)
+    return outcome.as_dict()
+
+
 @app.get("/api/tasks/{task_id}/stream")
 async def stream_task(task_id: int):
     q = pl.subscribe(task_id)
@@ -585,7 +632,23 @@ def trigger_classify(req: ClassifyRequest):
                               prompt_version=req.prompt_version,
                               missing_extract=req.backfill_extract)
     if not task_id:
-        raise HTTPException(404, "no pending articles for this source/filter")
+        # 404 is the right status (the backfill script uses it to stop), but the
+        # body has to say *why*. A bare "no pending articles" made an empty
+        # capture queue, an already-classified source and a wrong filter look
+        # identical in the Jobs page notice.
+        if req.upgrade_stale:
+            why = "没有需要升级重跑的条目（可能都已用全文或当前提示词处理过）"
+        elif req.backfill_extract:
+            why = "没有缺少摘要的历史条目"
+        elif req.require_content:
+            why = "没有已抓到原文的待分类条目（先跑「抓原文」，或关闭「只分全文」）"
+        else:
+            why = "没有待分类条目"
+        raise HTTPException(404, detail={
+            "code": "nothing_to_retry",
+            "message": f"{req.source}：{why}。",
+            "source": req.source,
+        })
     with sqlite_session() as s:
         total = s.execute(text("SELECT total FROM tasks WHERE id=:id"),
                           {"id": task_id}).scalar()
@@ -1135,8 +1198,11 @@ def _llm_expand_query(q: str) -> list[str]:
                 {"role": "user", "content": q.strip()[:300]},
             ],
             temperature=0.2,
-            max_tokens=400,
+            # Thinking tokens count toward max_tokens: keep enough headroom
+            # that the JSON answer still fits under the max thinking depth.
+            max_tokens=1600,
             response_format={"type": "json_object"},
+            **settings.openai_reasoning_extra_body(),
         )
         import json as _json
         data = _json.loads(resp.choices[0].message.content or "{}")
@@ -1188,8 +1254,11 @@ def _llm_rerank(q: str, items: list[dict], top_n: int) -> list[dict]:
                             f"{json.dumps(bullets, ensure_ascii=False)}"},
             ],
             temperature=0.1,
-            max_tokens=600,
+            # Same headroom rule as _llm_expand_query: thinking counts toward
+            # max_tokens and M3.1-Flash always thinks.
+            max_tokens=2200,
             response_format={"type": "json_object"},
+            **settings.openai_reasoning_extra_body(),
         )
         data = json.loads(resp.choices[0].message.content or "{}")
         ids = [int(i) for i in (data.get("ids") or []) if int(i) > 0]
@@ -1347,7 +1416,11 @@ def articles_search(
 # 不存在的日期 → 404 + `{detail: "not_generated", date}`，前端据此显示
 # 「今日音频尚未生成（每天 07:05 自动合成）」而不是"加载失败"。
 @app.get("/api/briefing/feed")
-def briefing_feed(date: Optional[str] = Query(None), limit: int = 12):
+def briefing_feed(
+    date: Optional[str] = Query(None),
+    limit: int = 12,
+    session: Optional[str] = None,
+):
     """今天早报真正会播的那几条 —— 与音频共用同一次选集。
 
     以前页面读的是 `/api/articles/feed?feed=for-you`（全库 top12，没有时间
@@ -1393,6 +1466,9 @@ def briefing_feed(date: Optional[str] = Query(None), limit: int = 12):
         rows = s.execute(stmt, {"ids": ids}).fetchall()
     by_id = {int(r.id): _serialize_article(dict(r._mapping)) for r in rows}
     items = [by_id[i] for i in ids if i in by_id]
+    # 已读/收藏标记按本设备 session 打；没有 session 时函数是 no-op，
+    # 老客户端拿到的响应与以前逐字节一致（字段缺失，而不是 false）。
+    _annotate_read_state(items, session)
     out["items"] = items
     # 来源构成：一眼看出今天这份是不是又被单一来源占满了。
     mix: dict[str, int] = {}

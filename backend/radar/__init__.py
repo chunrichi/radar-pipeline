@@ -40,15 +40,20 @@ def _fail_kind(err: str | None) -> str | None:
     if not err:
         return None
     s = err.lower()
-    if "quota" in s or "402" in s:
-        return "额度不足"
-    if "429" in s or "2062" in s or "rate limit" in s:
+    # Rate limit before quota: the 2062 error text starts with "Quota exhausted
+    # (rate_limit…", but nothing is spent — it retries after ~30s.
+    if "429" in s or "2062" in s or "rate limit" in s or "rate_limit" in s:
         return "上游限流"
+    if "quota" in s or "402" in s or "2067" in s:
+        return "额度不足"
+    if "529" in s or "2064" in s or "overload" in s:
+        return "上游过载"
     if "deadlock" in s or "1213" in s or "1205" in s:
         return "数据库争锁"
     if "timeout" in s or "timed out" in s:
         return "超时"
-    if "empty content" in s or "not honour" in s or "schema" in s:
+    if ("empty content" in s or "reasoning only" in s
+            or "not honour" in s or "schema" in s):
         return "模型空响应"
     return "上游错误"
 from . import attention, clusterer
@@ -153,7 +158,8 @@ def _list_pending_articles(source: str, limit: int,
                            require_content: bool = False,
                            upgrade_stale: bool = False,
                            prompt_version: str | None = None,
-                           missing_extract: bool = False) -> list[dict]:
+                           missing_extract: bool = False,
+                           article_ids: list[int] | None = None) -> list[dict]:
     """Articles ready for classification.
 
     Uses schema.eligible(): soft-deleted rows are out, and only 403/404 body
@@ -166,6 +172,11 @@ def _list_pending_articles(source: str, limit: int,
     teaser that has since got a body (and optionally by an older prompt)" — the
     predicate comes from schema.upgrade_filter() so this queue and the backfill
     script's COUNT(*) can never disagree.
+
+    `article_ids` narrows the queue to one retry's failed items. The same
+    eligibility predicates still apply: an article that has since been
+    classified, deleted, or excluded by a hard body failure stays out, which is
+    what turns "retry" into "retry whatever is actually still broken".
     """
     from .schema import (eligible, has_body, needs_classify, needs_extract,
                          upgrade_filter)
@@ -186,6 +197,18 @@ def _list_pending_articles(source: str, limit: int,
         if require_content:
             # Only classify what we can actually read: see the queue note below.
             where.append(has_body())
+
+    ids = [int(i) for i in (article_ids or []) if i is not None]
+    if article_ids is not None:
+        if not ids:
+            return []
+        # Bound the retry to the exact failed items. `lim` must not truncate
+        # the set we were asked to retry, otherwise a task with 30 failures
+        # would silently retry only the first `limit` of them.
+        where.append("id IN :ids")
+        params["ids"] = ids
+        params["lim"] = max(limit, len(ids))
+
     # `content` (the captured original) is what the classifier prefers over the
     # RSS teaser, so it has to be selected here.
     #
@@ -200,8 +223,12 @@ def _list_pending_articles(source: str, limit: int,
               ORDER BY (content IS NOT NULL AND CHAR_LENGTH(content) > 0) DESC,
                        pub_date DESC, id DESC
               LIMIT :lim"""
+    stmt = text(sql)
+    if article_ids is not None:
+        from sqlalchemy import bindparam
+        stmt = stmt.bindparams(bindparam("ids", expanding=True))
     with mysql_session() as s:
-        rows = s.execute(text(sql), params).fetchall()
+        rows = s.execute(stmt, params).fetchall()
     return [dict(r._mapping) for r in rows]
 
 
@@ -346,7 +373,9 @@ def _finalize_attempt(handle: AttemptHandle) -> None:
         # the tasks table shows 失败 N with no reason attached, and the first
         # guess an operator makes from that is usually the wrong one.
         fail_reasons: dict[str, int] = {}
-        if processed:
+        # `failed`, not `processed`: a batch where every item failed is exactly
+        # the one whose reason an operator needs.
+        if failed:
             with sqlite_session() as s:
                 for row in s.execute(text("""
                     SELECT error FROM attempt_items
@@ -367,9 +396,16 @@ def _finalize_attempt(handle: AttemptHandle) -> None:
             """), {"st": "done" if att_status == "ok" else "error",
                    "p": processed, "f": failed, "now": now, "id": handle.task_id})
             if fail_reasons:
+                # `extra` is SQL NULL for ad-hoc tasks (and the JSON scalar
+                # `null` for the ORM path that passes extra=None explicitly).
+                # JSON_SET(NULL, ...) is NULL and JSON_SET('null', ...) stays
+                # null, so the reasons silently vanished; start from an object
+                # in either case.
                 s.execute(text("""
-                    UPDATE tasks SET extra=JSON_SET(extra, '$.fail_reasons',
-                        JSON(:extra))
+                    UPDATE tasks SET extra=JSON_SET(
+                        CASE WHEN json_valid(extra) AND json_type(extra)='object'
+                             THEN extra ELSE '{}' END,
+                        '$.fail_reasons', JSON(:extra))
                     WHERE id=:id
                 """), {"id": handle.task_id,
                        "extra": json.dumps(fail_reasons, ensure_ascii=False)})
@@ -568,7 +604,10 @@ def run_classify(source: str, limit: int, only_unclassified: bool = True,
                  require_content: bool = False, upgrade_stale: bool = False,
                  body_chars: int | None = None,
                  prompt_version: str | None = None,
-                 missing_extract: bool = False) -> int:
+                 missing_extract: bool = False,
+                 article_ids: list[int] | None = None,
+                 trigger: str = "manual",
+                 retry_of: int | None = None) -> int:
     """Create or merge into a classify task. Returns task_id.
 
     Back-compat: still named `run_classify` so scheduler.py and api.py don't
@@ -578,10 +617,15 @@ def run_classify(source: str, limit: int, only_unclassified: bool = True,
     second pass (teaser-scored rows that now have a body; with `prompt_version`,
     also rows written by an older prompt). `missing_extract` selects legacy rows
     that have a body but never got a `content_summary`.
+
+    `article_ids` is the retry path: process exactly the items that failed (or
+    were left pending), not whatever happens to be at the head of the source's
+    queue. `retry_of` keeps the provenance visible in the task ledger.
     """
     articles = _list_pending_articles(source, limit, only_unclassified,
                                       require_content, upgrade_stale,
-                                      prompt_version, missing_extract)
+                                      prompt_version, missing_extract,
+                                      article_ids=article_ids)
     if not articles:
         return 0
 
@@ -621,16 +665,33 @@ def run_classify(source: str, limit: int, only_unclassified: bool = True,
         workflow_name = f"ad-hoc-extract-{source}"
     else:
         workflow_name = f"ad-hoc-classify-{source}"
+    # Persist the selection knobs on the task itself. A retry can then rebuild
+    # the run from the failed task instead of guessing from the first rule in
+    # scheduler.json (which used to retry Vibe-Coding failures against SAP-RSS
+    # with `require_content=True`, i.e. "no pending articles" every time).
+    task_extra = {
+        "trigger": trigger,
+        "limit": int(limit),
+        "only_unclassified": bool(only_unclassified),
+        "require_content": bool(require_content),
+        "upgrade_stale": True if upgrade_stale else None,
+        "missing_extract": True if missing_extract else None,
+        "body_chars": body_chars,
+        "prompt_version": prompt_version,
+    }
+    if retry_of is not None:
+        task_extra["retry_of"] = int(retry_of)
     with sqlite_session() as s:
         t = Task(
             workflow_name=workflow_name,
             source=source, kind="classify", status="running",
-            total=len(articles),
+            total=len(articles), extra=task_extra,
         )
         s.add(t); s.flush()
         task_id = int(t.id)
         a = Attempt(task_id=task_id, attempt_no=1, status="running",
-                    extra={"trigger": "manual",
+                    extra={"trigger": trigger,
+                           "retry_of": retry_of,
                            "upgrade_stale": True if upgrade_stale else None})
         s.add(a); s.flush()
         attempt_id = int(a.id)

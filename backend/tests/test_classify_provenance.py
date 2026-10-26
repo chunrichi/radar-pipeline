@@ -108,6 +108,146 @@ def test_shared_throttle_backoff() -> None:
         throttle.reset()
 
 
+def test_cluster_overload_is_transient_not_quota() -> None:
+    """2026-10-20: 48 rows failed on HTTP 529 / code 2064, which is the provider
+    being overloaded — not an exhausted token window. It must be retryable."""
+    class Overloaded(Exception):
+        status_code = 529
+        body = {"type": "error", "http_code": "529", "error": {
+            "type": "overloaded_error",
+            "message": "当前服务集群负载较高，请稍后重试，感谢您的耐心等待。 (2064)"}}
+
+    assert classifier._detect_quota_error(Overloaded("529")) is None, \
+        "2064 overload must not be persisted as a quota window"
+    assert classifier._detect_overload(Overloaded("529"))
+
+    class OverloadedBare(Exception):
+        status_code = 529
+
+    assert classifier._detect_overload(OverloadedBare("529"))
+
+    class RateLimited(Exception):
+        body = {"error": {"message": "已达到 Token Plan 速率限制 … (2062)"}}
+
+    q = classifier._detect_quota_error(RateLimited("x"))
+    assert q is not None and q.kind == "rate_limit"
+    assert classifier._detect_overload(RateLimited("x")) is False
+
+    class BadRequest(Exception):
+        status_code = 400
+
+    assert classifier._detect_overload(BadRequest("bad request")) is False
+
+
+def test_upstream_contract_turns_529_into_throttle() -> None:
+    throttle.reset()
+    classifier.clear_quota_state()
+    try:
+        class Overloaded(Exception):
+            status_code = 529
+            body = {"error": {"type": "overloaded_error",
+                              "message": "overloaded_error (529)"}}
+
+        try:
+            classifier._raise_upstream_contract(Overloaded("529"))
+        except classifier.SuspectedThrottleError:
+            pass
+        else:
+            raise AssertionError("529 must surface as SuspectedThrottleError")
+
+        assert throttle.remaining() > 0, "overload must back off the whole pool"
+        assert not classifier.QUOTA_STATE_PATH.exists(), \
+            "an overload must not arm the persisted quota refusal"
+    finally:
+        throttle.reset()
+        classifier.clear_quota_state()
+
+
+def _cached_classifier() -> classifier.Classifier:
+    """A Classifier with the cached path enabled, without calling __init__."""
+    c = classifier.Classifier.__new__(classifier.Classifier)
+    c.use_cache = True
+    c._anthropic = object()
+    return c
+
+
+def test_call_once_keeps_cache_on_transient_failures() -> None:
+    """The first 529 of 2026-10-20 permanently disabled prompt caching for the
+    process; a transient failure must not do that."""
+    c = _cached_classifier()
+    messages = [{"role": "system", "content": "s"},
+                {"role": "user", "content": "u"}]
+
+    def overload(*_a, **_k):
+        raise classifier.SuspectedThrottleError("upstream overload")
+
+    c._call_llm_anthropic = overload
+    try:
+        c._call_once(messages)
+        raise AssertionError("expected SuspectedThrottleError")
+    except classifier.SuspectedThrottleError:
+        pass
+    assert c.use_cache is True, "transient overload disabled the cached backend"
+
+    # A generic (non-auth) failure falls back for this call only.
+    def connection_reset(*_a, **_k):
+        raise RuntimeError("connection reset by peer")
+
+    c._call_llm_anthropic = connection_reset
+    c._call_llm_openai = lambda *_a, **_k: "openai-ok"
+    assert c._call_once(messages) == "openai-ok"
+    assert c.use_cache is True, "a generic failure disabled the cached backend"
+
+
+def test_call_once_disables_cache_on_auth_failure_only() -> None:
+    c = _cached_classifier()
+
+    class AuthError(Exception):
+        status_code = 401
+        body = {"error": {"message": "authentication_error: invalid api key"}}
+
+    def auth_failure(*_a, **_k):
+        raise AuthError("401")
+
+    c._call_llm_anthropic = auth_failure
+    c._call_llm_openai = lambda *_a, **_k: "openai-ok"
+    assert c._call_once([{"role": "system", "content": "s"},
+                         {"role": "user", "content": "u"}]) == "openai-ok"
+    assert c.use_cache is False
+
+
+def test_classify_retries_short_rate_limit() -> None:
+    """2062 is a short RPM/TPM window: back off and retry instead of failing the
+    article (it produced 6 failed rows on 2026-10-20)."""
+    c = classifier.Classifier.__new__(classifier.Classifier)
+    c.use_cache = False
+    calls = {"n": 0}
+    good = ('{"development_value":0.5,"novelty_llm":0.5,"usefulness":0.5,'
+            '"recommendation":0.5,"attention_score":0.5,"audience_tags":["x"],'
+            '"cluster_hint":"","category":"Tutorial",'
+            '"category_options":[{"category":"Tutorial","probability":1.0}],'
+            '"rationale":"r","summary":"s","content_summary":""}')
+
+    def fake_call_once(*_a, **_k):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise classifier.QuotaExhaustedError(
+                "2062", "rate limit", classifier.clock.now(), "rate_limit")
+        return good
+
+    c._call_once = fake_call_once
+    real_sleep = classifier.time.sleep
+    classifier.time.sleep = lambda _s: None
+    throttle.reset()
+    try:
+        result = c.classify("title", content="body")
+    finally:
+        classifier.time.sleep = real_sleep
+        throttle.reset()
+    assert calls["n"] == 3, calls
+    assert result.category == "Tutorial"
+
+
 def test_category_raw_keeps_the_model_label() -> None:
     out = _clf()._normalize_fields({
         "category": "News",

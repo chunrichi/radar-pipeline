@@ -3,23 +3,81 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
+
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
+
+# MiniMax M3.1-Flash thinking-depth levels ("思考深度"), escalating low → max.
+# The provider applies `max` when the request omits the field, so that is also
+# this project's default. `none`/`off` is rejected by the provider (400): M3.1
+# Flash always thinks, the depth is the only knob.
+THINKING_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+
+
+def normalize_thinking_effort(raw: str | None) -> str:
+    """Normalize one LLM_THINKING_EFFORT value, failing fast on a bad level.
+
+    Empty means "do not send a depth at all" (useful if LLM_MODEL is pointed
+    back at a model without effort support, e.g. MiniMax-M3).
+    """
+    value = (raw or "").strip().lower()
+    if value and value not in THINKING_EFFORTS:
+        raise ValueError(
+            "LLM_THINKING_EFFORT must be one of "
+            f"{', '.join(THINKING_EFFORTS)} (or empty to omit it), got {value!r}"
+        )
+    return value
+
+
+def _thinking_effort_from_env() -> str:
+    """Read LLM_THINKING_EFFORT, fail fast on a spelling the provider rejects."""
+    return normalize_thinking_effort(os.getenv("LLM_THINKING_EFFORT", "max"))
 
 
 class Settings:
     # LLM
     llm_base_url: str = os.getenv("LLM_BASE_URL", "https://api.minimaxi.com/v1")
     llm_api_key: str = os.getenv("LLM_API_KEY", "")
-    llm_model: str = os.getenv("LLM_MODEL", "MiniMax-M3")
+    # MiniMax-M3.1-Flash: 1M-context native-multimodal coding/agent model with
+    # an adjustable thinking depth (MiniMax-M3 is the previous generation).
+    llm_model: str = os.getenv("LLM_MODEL", "MiniMax-M3.1-Flash")
+    # Thinking depth ("思考深度"): low / medium / high / xhigh / max, or empty to
+    # omit. The two compatible protocols spell it differently, so the helpers
+    # below are the single place that knows the wire format.
+    llm_thinking_effort: str = _thinking_effort_from_env()
 
-    # Anthropic-compatible endpoint with prompt caching. Cache hits cost
-    # 0.42 元/Mtok vs 2.1 元/Mtok for fresh input — ~80% discount on the
+    def openai_reasoning_extra_body(self) -> dict[str, Any]:
+        """Extra request body for the OpenAI-compatible chat endpoint.
+
+        MiniMax documents this as `reasoning_effort` on
+        `POST /v1/chat/completions` (only MiniMax-M3.1-Flash acts on it).
+        `extra_body` keeps the call working on older `openai` SDKs that do not
+        declare the parameter yet — the wire body is identical either way.
+        """
+        if not self.llm_thinking_effort:
+            return {}
+        return {"extra_body": {"reasoning_effort": self.llm_thinking_effort}}
+
+    def anthropic_thinking_extra_body(self) -> dict[str, Any]:
+        """Extra request body for the Anthropic-compatible Messages endpoint.
+
+        MiniMax documents this as `output_config: {effort: ...}` on
+        `POST /anthropic/v1/messages`; `thinking` is left out on purpose because
+        M3.1-Flash always thinks (sending `disabled` returns 400).
+        """
+        if not self.llm_thinking_effort:
+            return {}
+        return {"extra_body": {"output_config": {"effort": self.llm_thinking_effort}}}
+
+    # Anthropic-compatible endpoint with prompt caching. M3.1-Flash cache hits
+    # cost 0.1 元/Mtok vs 1 元/Mtok for fresh input — a 90% discount on the
     # system prompt. Set LLM_USE_ANTHROPIC_CACHE=0 to disable.
-    # 2026-10-10 re-enabled: MiniMax-M3 returns stable JSON via this path
-    # (verified 5/5 smoke), cache_read_tokens=128 hit on every call.
+    # 2026-10-10 re-enabled for MiniMax-M3 (stable JSON via this path, verified
+    # 5/5 smoke, cache_read_tokens=128 hit on every call); 2026-10-21 re-checked
+    # against MiniMax-M3.1-Flash with output_config.effort=max.
     llm_anthropic_base_url: str = os.getenv("LLM_ANTHROPIC_BASE_URL", "https://api.minimaxi.com/anthropic")
     llm_use_anthropic_cache: bool = os.getenv("LLM_USE_ANTHROPIC_CACHE", "1") == "1"
 

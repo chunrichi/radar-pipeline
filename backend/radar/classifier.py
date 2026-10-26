@@ -3,9 +3,14 @@
 Outputs 4 dimensions: development_value / novelty / usefulness / recommendation.
 Each 0.0-1.0. Plus a short category label.
 
+Model: MiniMax-M3.1-Flash (1M context, native multimodal) with its thinking
+depth pinned by `LLM_THINKING_EFFORT` (default `max`) — sent as
+`reasoning_effort` on the OpenAI-compatible route and as
+`output_config.effort` on the Anthropic-compatible one (see config.Settings).
+
 Two backends:
 - Anthropic (default when LLM_USE_ANTHROPIC_CACHE=1): system prompt cached
-  via cache_control:ephemeral, ~80% input cost discount on cache hits.
+  via cache_control:ephemeral, ~90% input cost discount on cache hits.
 - OpenAI (fallback): original OpenAI-compatible path. No cache.
 
 Cache TTL on MiniMax is 5 min — within that window, repeat calls with the
@@ -16,6 +21,11 @@ quota is exhausted, MiniMax returns error code 2056 ("Token Plan usage window
 exceeded"). We detect this, raise QuotaExhaustedError, and persist the
 exhaustion to a state file so subsequent jobs / backfill scripts can refuse
 to start rather than waste 5 hours retrying.
+
+Cluster overload (HTTP 529 / MiniMax code 2064) is a *separate* signal: no
+window is exhausted, the provider is just busy. It is retried with a shared
+backoff (see `_raise_upstream_contract`) and never recorded as a per-article
+failure.
 """
 from __future__ import annotations
 
@@ -30,7 +40,8 @@ from pathlib import Path
 from typing import Any
 from pydantic import BaseModel, Field
 from openai import OpenAI
-from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+from tenacity import (retry, retry_if_not_exception_type, stop_after_attempt,
+                      wait_exponential)
 from .config import settings
 from . import clock
 from . import throttle
@@ -48,16 +59,28 @@ QUOTA_ERROR_CODES = ("2056", "2057", "2062", "2067")
 QUOTA_STATE_PATH = Path(settings.sqlite_path.parent / "quota_state.json")
 RATE_LIMIT_BACKOFF_SECONDS = 30  # 2062: short cooldown before next request
 
+# Upstream *overload* is a third category: not a quota window (there is no reset
+# boundary to wait for) and not the article's fault. MiniMax reports it as HTTP
+# 529 / code 2064 "服务集群负载较高" on the Anthropic-shaped endpoint, and as a
+# 5xx on the OpenAI-shaped one. On 2026-10-20 this cost 48 per-article failures
+# in ~1h, and the first 529 also flipped the process to the uncached backend for
+# the rest of the day — doubling requests against the same overloaded cluster.
+OVERLOAD_BACKOFF_SECONDS = 30
+TRANSIENT_SERVER_STATUS = frozenset({500, 502, 503, 504, 529})
+_PERMANENT_AUTH_STATUS = frozenset({401, 403})
+
 
 class SuspectedThrottleError(ValueError):
     """The model answered with nothing, or with reasoning only.
 
-    MiniMax-M3 does this under load (and when the Token Plan window is nearly
-    spent) instead of returning an error: `finish_reason=stop`, empty content,
-    or a `<think>…</think>` block that never reaches the JSON. It is *not* a
-    property of the article, so the caller backs off and retries instead of
-    recording a per-article failure — one overloaded minute used to turn into N
-    failed articles and N immediate retries.
+    MiniMax M-series models do this under load (and when the Token Plan window
+    is nearly spent) instead of returning an error: `finish_reason=stop`, empty
+    content, or a `<think>…</think>` block that never reaches the JSON (the
+    legacy in-content reasoning style; M3.1-Flash returns reasoning separately,
+    but a thinking budget that eats the whole `max_tokens` still yields no
+    answer). It is *not* a property of the article, so the caller backs off and
+    retries instead of recording a per-article failure — one overloaded minute
+    used to turn into N failed articles and N immediate retries.
     """
 
 
@@ -109,6 +132,74 @@ def _detect_quota_error(exc: Exception) -> QuotaExhaustedError | None:
     else:
         reset_at = clock.now() + timedelta(hours=168)
     return QuotaExhaustedError(code, msg[:200], reset_at, kind)
+
+
+def _exception_message(exc: Exception) -> str:
+    """Best-effort error text from an SDK exception (body envelope or str)."""
+    body = getattr(exc, "body", None)
+    msg = ""
+    if isinstance(body, dict):
+        err = body.get("error") if isinstance(body.get("error"), dict) else None
+        msg = (err or body).get("message", "") if err else body.get("message", "")
+    return msg or str(exc)
+
+
+def _is_permanent_auth_error(exc: Exception) -> bool:
+    """True only for failures that retrying the cached backend cannot fix.
+
+    A transient 529/429 used to land in the same fallback branch, which is why
+    one overloaded minute disabled prompt caching for the whole process.
+    """
+    if getattr(exc, "status_code", None) in _PERMANENT_AUTH_STATUS:
+        return True
+    msg = _exception_message(exc).lower()
+    return any(token in msg for token in (
+        "authentication", "invalid api key", "invalid x-api-key",
+        "permission denied", "unauthorized",
+    ))
+
+
+def _detect_overload(exc: Exception) -> bool:
+    """True when the provider itself is overloaded (HTTP 529 / code 2064 / 5xx)."""
+    if getattr(exc, "status_code", None) in TRANSIENT_SERVER_STATUS:
+        return True
+    msg = _exception_message(exc).lower()
+    return ("overloaded_error" in msg or "(2064)" in msg
+            or "服务集群负载较高" in msg)
+
+
+def _raise_upstream_contract(exc: Exception) -> None:
+    """Translate an SDK exception into the pipeline's retry contracts.
+
+    - long-window quota (2056/2057/2067) -> persist the state file and raise
+      QuotaExhaustedError, so callers stop burning the window;
+    - short rate limit (2062) -> mark the shared backoff, then raise
+      QuotaExhaustedError(kind='rate_limit'); classify() retries that instead
+      of failing the article;
+    - cluster overload (529/2064/5xx) -> mark the shared backoff and raise
+      SuspectedThrottleError, which classify() retries after a delay.
+
+    Anything else is left for the caller to handle.
+    """
+    quota_err = _detect_quota_error(exc)
+    if quota_err is not None:
+        if quota_err.kind == "rate_limit":
+            # 2062: short RPM/TPM limit. Don't persist a 5h refusal.
+            throttle.mark(RATE_LIMIT_BACKOFF_SECONDS)
+            print(f"[classifier] rate_limit (transient): {quota_err.code}",
+                  file=sys.stderr)
+        else:
+            # 2056/2057/2067: persist so backfill scripts stop at the boundary.
+            write_quota_state(quota_err.code, quota_err.kind,
+                              quota_err.reset_at, str(quota_err))
+            print(f"[classifier] quota exhausted: {quota_err}", file=sys.stderr)
+        raise quota_err from exc
+    if _detect_overload(exc):
+        throttle.mark(OVERLOAD_BACKOFF_SECONDS)
+        print(f"[classifier] upstream overload "
+              f"({_exception_message(exc)[:120]}); backing off "
+              f"{OVERLOAD_BACKOFF_SECONDS}s", file=sys.stderr)
+        raise SuspectedThrottleError("upstream overload") from exc
 
 
 def next_quota_reset(now: datetime | None = None) -> datetime:
@@ -489,20 +580,25 @@ class Classifier:
         self.total_cost_usd = 0.0
         self.total_calls = 0
 
+    # Retry transport errors inside tenacity, but never the two exception types
+    # that carry their own retry policy (quota / throttle): retrying those here
+    # bypasses the shared backoff and multiplies requests during an outage.
     @retry(
         stop=stop_after_attempt(2),
         wait=wait_exponential(min=2, max=10),
-        retry=retry_if_exception_type(Exception),  # retry transport errors
+        retry=retry_if_not_exception_type(
+            (QuotaExhaustedError, SuspectedThrottleError)),
         reraise=True,
     )
     def _call_llm_openai(self, messages: list[dict], use_schema: bool,
-                         max_tokens: int = 1400) -> str:
+                         max_tokens: int = 2400) -> str:
         """OpenAI-compatible path (no prompt cache)."""
-        import sys
         kwargs: dict[str, Any] = dict(
             model=self.model, messages=messages,
             temperature=0.2, max_tokens=max_tokens,
         )
+        # Thinking depth ("思考深度"): MiniMax M3.1-Flash takes reasoning_effort.
+        kwargs.update(settings.openai_reasoning_extra_body())
         if use_schema:
             kwargs["response_format"] = {
                 "type": "json_schema",
@@ -511,19 +607,9 @@ class Classifier:
         try:
             resp = self.client.chat.completions.create(**kwargs)
         except Exception as e:
-            quota_err = _detect_quota_error(e)
-            if quota_err:
-                if quota_err.kind == "rate_limit":
-                    # 2062: short RPM/TPM rate-limit. Don't persist state, don't
-                    # permanently refuse — let tenacity's retry kick in, and tell
-                    # the other classify workers to back off with us.
-                    throttle.mark(RATE_LIMIT_BACKOFF_SECONDS)
-                    print(f"[classifier] rate_limit (transient): {quota_err.code}", file=sys.stderr)
-                else:
-                    # 2056/2057: long-window exhaustion. Persist so callers stop.
-                    write_quota_state(quota_err.code, quota_err.kind, quota_err.reset_at, str(quota_err))
-                    print(f"[classifier] quota exhausted: {quota_err}", file=sys.stderr)
-                raise quota_err from e
+            # Quota -> QuotaExhaustedError, overload -> SuspectedThrottleError;
+            # this is what keeps an overloaded provider from failing rows.
+            _raise_upstream_contract(e)
             raise
         # Track token usage and cost (same shape as the anthropic path).
         usage = {
@@ -538,11 +624,12 @@ class Classifier:
     @retry(
         stop=stop_after_attempt(2),
         wait=wait_exponential(min=2, max=10),
-        retry=retry_if_exception_type(Exception),
+        retry=retry_if_not_exception_type(
+            (QuotaExhaustedError, SuspectedThrottleError)),
         reraise=True,
     )
     def _call_llm_anthropic(self, messages: list[dict],
-                            max_tokens: int = 1400) -> tuple[str, dict]:
+                            max_tokens: int = 2400) -> tuple[str, dict]:
         """Anthropic-compatible path with cache_control on system prompt.
         Returns (content, usage_dict).
         """
@@ -567,9 +654,22 @@ class Classifier:
                 }
             ],
             messages=user_msgs,
-            temperature=0.2,
+            # No temperature: MiniMax pins M3.1-Flash/M3 to 1 (the field is
+            # documented as ignored), and the Anthropic SDK stopped declaring the
+            # parameter in 1.17 — passing it there raises TypeError and would
+            # silently demote every call to the uncached OpenAI path.
         )
-        resp = self._anthropic.messages.create(**kwargs)
+        # Thinking depth ("思考深度") on the Anthropic protocol is output_config.
+        kwargs.update(settings.anthropic_thinking_extra_body())
+        try:
+            resp = self._anthropic.messages.create(**kwargs)
+        except Exception as e:
+            # The cached endpoint speaks the Anthropic error shape. Without this,
+            # a 529/2064 fell through to `_call_once`'s generic fallback, which
+            # disabled the cache for the whole process and then hit the same
+            # overloaded cluster over the uncached backend.
+            _raise_upstream_contract(e)
+            raise
         # Extract text from content blocks
         text = ""
         for block in resp.content:
@@ -603,27 +703,39 @@ class Classifier:
                 "total_calls": self.total_calls,
             }
 
-    # MiniMax M3 token-plan pricing (USD / 1M tokens), verified 2026-10-10.
-    # Cache read is heavily discounted vs fresh input.
-    _PRICE = {
-        "fresh_input": 2.10,    # 元/Mtok → approx USD
-        "cache_read": 0.42,
-        "cache_creation": 2.10,
-        "output": 8.40,
+    # MiniMax Token Plan pricing (元 / 1M tokens). M3.1-Flash rates published
+    # 2026-10-19; M3 rates verified 2026-10-10. Cache writes are billed at the
+    # fresh-input rate (no separate tier is published). Cache read is heavily
+    # discounted vs fresh input.
+    _PRICE_BY_MODEL = {
+        "MiniMax-M3.1-Flash": {
+            "fresh_input": 1.00,
+            "cache_read": 0.10,
+            "cache_creation": 1.00,
+            "output": 4.00,
+        },
+        "MiniMax-M3": {
+            "fresh_input": 2.10,
+            "cache_read": 0.42,
+            "cache_creation": 2.10,
+            "output": 8.40,
+        },
     }
+    _DEFAULT_PRICE = _PRICE_BY_MODEL["MiniMax-M3.1-Flash"]
     _USD_PER_YUAN = 0.14       # 1 元 ≈ $0.14 (rough; replace with real rate)
 
     def _record_usage(self, usage: dict) -> None:
         """Add token counts + USD cost to process-wide accumulators."""
+        price = self._PRICE_BY_MODEL.get(self.model, self._DEFAULT_PRICE)
         fresh = usage.get("input_tokens", 0) or 0
         cache_read = usage.get("cache_read_input_tokens", 0) or 0
         cache_creation = usage.get("cache_creation_input_tokens", 0) or 0
         output = usage.get("output_tokens", 0) or 0
         cost_yuan = (
-            (fresh / 1_000_000) * self._PRICE["fresh_input"]
-            + (cache_read / 1_000_000) * self._PRICE["cache_read"]
-            + (cache_creation / 1_000_000) * self._PRICE["cache_creation"]
-            + (output / 1_000_000) * self._PRICE["output"]
+            (fresh / 1_000_000) * price["fresh_input"]
+            + (cache_read / 1_000_000) * price["cache_read"]
+            + (cache_creation / 1_000_000) * price["cache_creation"]
+            + (output / 1_000_000) * price["output"]
         )
         cost_usd = cost_yuan * self._USD_PER_YUAN
         with self._stats_lock:
@@ -666,11 +778,12 @@ class Classifier:
         ]
 
         # Retries: a *format* failure (unparseable JSON) gets the old short
-        # retry; empty / reasoning-only output is treated as upstream overload
-        # and backs off much harder, marking the process-wide throttle so the
-        # other classify workers slow down with us instead of piling on.
-        # QuotaExhaustedError short-circuits without retry. Transport errors are
-        # retried inside _call_llm_* via tenacity.
+        # retry; empty / reasoning-only output and cluster overload are treated
+        # as upstream trouble and back off much harder, marking the process-wide
+        # throttle so the other classify workers slow down with us instead of
+        # piling on. A short rate limit (2062) is retried the same way. Only a
+        # long-window quota short-circuits — retrying it cannot succeed.
+        # Transport errors are retried inside _call_llm_* via tenacity.
         last_exc: Exception | None = None
         for attempt in range(3):
             try:
@@ -678,8 +791,17 @@ class Classifier:
                 data = self._extract_json(content)
                 data = self._normalize_fields(data)
                 return ClassifyResult(**data)
-            except QuotaExhaustedError:
-                raise  # never retry quota
+            except QuotaExhaustedError as e:
+                if e.kind != "rate_limit":
+                    raise  # never retry a spent quota window
+                last_exc = e
+                if attempt >= 2:
+                    raise
+                delay = (5.0, 15.0)[attempt]
+                throttle.mark(delay)
+                print(f"[classifier] rate limit ({e.code}); "
+                      f"backing off {delay:.0f}s", file=sys.stderr)
+                time.sleep(delay)
             except SuspectedThrottleError as e:
                 last_exc = e
                 if attempt >= 2:
@@ -703,16 +825,19 @@ class Classifier:
     def _call_once(self, messages: list[dict], max_tokens: int | None = None) -> str:
         """Single LLM call, dispatching to Anthropic or OpenAI backend.
 
-        As of 2026-10-10 MiniMax-M3 produces <think>-only output under
-        response_format=json_schema strict mode and never emits the JSON
-        body — finish_reason=stop with max_tokens unused. We default to
-        plain mode and use extract_balanced_json to recover the JSON. The
+        MiniMax-M3 (2026-10-10) produced <think>-only output under
+        response_format=json_schema strict mode and never emitted the JSON
+        body — finish_reason=stop with max_tokens unused. We keep defaulting
+        to plain mode and use extract_balanced_json to recover the JSON; the
         schema path remains as a last-resort fallback.
 
-        `max_tokens=None` keeps each backend's own default (1400 — the classify
-        budget). That budget has to cover the scores *and* the body extraction:
-        at 600 the model was regularly cut off mid-object once
-        `content_summary` was added, which surfaced as
+        `max_tokens=None` keeps each backend's own default (2400 — the classify
+        budget). The thinking depth is pinned to `max` by default, and thinking
+        tokens count against `max_tokens`: 1400 was measured to be marginal on
+        a realistic article (847 reasoning + 292 answer tokens), so the cap has
+        headroom instead of truncating the JSON mid-object. The budget has to
+        cover the scores *and* the body extraction: at 600 the model was
+        regularly cut off once `content_summary` was added, which surfaced as
         "validation errors for ClassifyResult" (missing development_value) on
         ~40% of a batch.
         """
@@ -724,16 +849,28 @@ class Classifier:
                     **( {"max_tokens": max_tokens} if max_tokens else {} ),
                 )
                 return content
-            except QuotaExhaustedError:
+            except (QuotaExhaustedError, SuspectedThrottleError):
+                # Both carry their own retry/refusal policy; classify() owns it.
                 raise
             except Exception as e:
-                print(f"[classifier] anthropic call failed: {e}; falling back to OpenAI", file=sys.stderr)
-                self.use_cache = False  # disable for this session
+                # Once, any error here disabled the cached backend for the
+                # process — a single 529 permanently switched every later call
+                # to the uncached endpoint. Only a permanent auth/config failure
+                # justifies that; everything else falls back for this call only.
+                if _is_permanent_auth_error(e):
+                    self.use_cache = False  # disable for this session
+                    print(f"[classifier] anthropic auth failed: {e}; "
+                          f"falling back to OpenAI", file=sys.stderr)
+                else:
+                    print(f"[classifier] anthropic call failed: {e}; "
+                          f"falling back to OpenAI for this call",
+                          file=sys.stderr)
                 return self._call_llm_openai(
                     messages, use_schema=False,
                     **( {"max_tokens": max_tokens} if max_tokens else {} ),
                 )
-        # OpenAI path: plain mode by default (M3 strict schema is unstable).
+        # OpenAI path: plain mode by default (strict json_schema is unstable
+        # on the MiniMax OpenAI-compatible route — see _call_once).
         return self._call_llm_openai(
             messages, use_schema=False,
             **( {"max_tokens": max_tokens} if max_tokens else {} ),
@@ -741,7 +878,7 @@ class Classifier:
 
     def summarize_content(self, title: str, content: str,
                           max_chars: int = 12000,
-                          max_tokens: int = 900) -> str:
+                          max_tokens: int = 2000) -> str:
         """Summarize + extract a stored original body into Chinese notes.
 
         Used by enrich.py after the full text has been captured. Returns "" when
@@ -786,7 +923,7 @@ class Classifier:
         stripped = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
         if think_only and "{" not in stripped:
             # Reasoning consumed the whole budget and no JSON followed: under
-            # load M3 stops after <think> instead of erroring. Not the
+            # load MiniMax stops after <think> instead of erroring. Not the
             # article's fault — back off and retry.
             raise SuspectedThrottleError(
                 "LLM returned reasoning only (no JSON) — suspected throttle")

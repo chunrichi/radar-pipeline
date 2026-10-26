@@ -57,6 +57,8 @@ export default function Jobs() {
   const [detailError, setDetailError] = useState(null)
   const [detailTick, setDetailTick] = useState(0)
   const [notice, setNotice] = useState(null)
+  // 正在重试的任务 id：失败信箱里同一个按钮不能重复提交，也要说清在等什么。
+  const [retrying, setRetrying] = useState(null)
   // 「刚跑完」 —— 当 SSE 收到 task_done 但 running 段已经清空时，
   // 把这次完成的事实单独挂到顶部 12s，代替被擦掉的「正在跑」段。
   // 它不依赖 SSE 是否还活着；只要 running.length===0 又有 justFinished，
@@ -127,42 +129,80 @@ export default function Jobs() {
   }, [list, health.data])
 
   // 脊柱节点的就近动作：按规则的参数跑一次，不另造一套配置。
-  const quickRun = async (kind) => {
-    const rule = rules.find((r) => r.enabled && r.kind === (kind === 'rank' || kind === 'cluster' ? 'classify' : kind))
-    const src = rule?.source || sources.data?.fetchers?.[0] || 'SAP-RSS'
-    const send = async (url, init, okMsg) => {
-      setNotice(null)
-      try {
-        const r = await fetch(url, init)
+  // 带 task 时是「重试失败任务」：交给 /api/tasks/{id}/retry，用失败任务
+  // 自己的来源/模式/条目重跑，而不是拿 scheduler.json 里第一条同类规则代跑。
+  const quickRun = async (kind, task = null) => {
+    // 清理是唯一不可逆的动作，失败信箱的一键重试不能绕过二次确认。
+    if (task && task.kind === 'purge' &&
+        !window.confirm('重试清理会再次物理删除标记满宽限期的条目，且不可撤销。继续？')) {
+      return
+    }
+    setNotice(null)
+    if (task) setRetrying(task.id)
+    try {
+      if (task) {
+        const r = await fetch(`/api/tasks/${task.id}/retry`, { method: 'POST' })
         const d = await r.json().catch(() => null)
         if (!r.ok) {
           const detail = d?.detail
-          throw new Error(typeof detail === 'string' ? detail : detail ? JSON.stringify(detail) : `HTTP ${r.status}`)
+          const err = new Error(detailMessage(detail, `HTTP ${r.status}`))
+          err.code = typeof detail === 'object' ? detail?.code : undefined
+          throw err
         }
-        setNotice({ kind: 'ok', text: okMsg })
+        setNotice({ kind: 'ok', text: d?.message || `已重试任务 #${task.id}。` })
         tasks.reload()
         if (d?.task_id) pick(d.task_id)
-      } catch (e) {
-        setNotice({ kind: 'alert', text: `${kind === 'rank' ? '评分' : STAGE_LABEL[kind] || kind}没有启动：${e.message || e}` })
+        return
       }
-    }
-    const json = (body) => ({
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    })
-    if (kind === 'fetch') {
-      await send('/api/fetch', json({ source: src, limit_per_feed: rule?.limit_per_feed || 100, days_lookback: rule?.days_lookback || 30 }),
-        `已提交抓取（${src}）。`)
-    } else if (kind === 'classify') {
-      // 手动跑一次 = 按规则的参数跑一次：require_content 等门禁与定时器一致，
-      // 免得手动跑出定时器不会跑的分类。
-      await send('/api/classify', json({ source: src, limit: rule?.batch || 30, only_unclassified: true, require_content: Boolean(rule?.require_content) }),
-        `已提交分类（${src}）。`)
-    } else if (kind === 'rank') {
-      await send(`/api/attention?source=${encodeURIComponent(src)}&limit=200`, { method: 'POST' }, `已提交评分（${src}）。`)
-    } else if (kind === 'cluster') {
-      await send(`/api/cluster?source=${encodeURIComponent(src)}`, { method: 'POST' }, `已提交聚类（${src}）。`)
+
+      const rule = rules.find((r) => r.enabled && r.kind === (kind === 'rank' || kind === 'cluster' ? 'classify' : kind))
+      const src = rule?.source || sources.data?.fetchers?.[0] || 'SAP-RSS'
+      const send = async (url, init, okMsg) => {
+        try {
+          const r = await fetch(url, init)
+          const d = await r.json().catch(() => null)
+          if (!r.ok) {
+            throw new Error(detailMessage(d?.detail, `HTTP ${r.status}`))
+          }
+          setNotice({ kind: 'ok', text: okMsg })
+          tasks.reload()
+          if (d?.task_id) pick(d.task_id)
+        } catch (e) {
+          setNotice({ kind: 'alert', text: `${kind === 'rank' ? '评分' : STAGE_LABEL[kind] || kind}没有启动：${e.message || e}` })
+        }
+      }
+      const json = (body) => ({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      if (kind === 'fetch') {
+        await send('/api/fetch', json({ source: src, limit_per_feed: rule?.limit_per_feed || 100, days_lookback: rule?.days_lookback || 30 }),
+          `已提交抓取（${src}）。`)
+      } else if (kind === 'classify') {
+        // 手动跑一次 = 按规则的参数跑一次：require_content 等门禁与定时器一致，
+        // 免得手动跑出定时器不会跑的分类。
+        await send('/api/classify', json({ source: src, limit: rule?.batch || 30, only_unclassified: true, require_content: Boolean(rule?.require_content) }),
+          `已提交分类（${src}）。`)
+      } else if (kind === 'rank') {
+        await send(`/api/attention?source=${encodeURIComponent(src)}&limit=200`, { method: 'POST' }, `已提交评分（${src}）。`)
+      } else if (kind === 'cluster') {
+        await send(`/api/cluster?source=${encodeURIComponent(src)}`, { method: 'POST' }, `已提交聚类（${src}）。`)
+      }
+    } catch (e) {
+      // "没有可重试的条目" 不是失败：任务已经在后续运行里被处理完了。
+      // 用中性提示说清楚，别在收据上写一个会让人去点第二次的「失败」。
+      const nothing = task && e.code === 'nothing_to_retry'
+      setNotice({
+        kind: nothing ? 'ok' : 'alert',
+        text: nothing
+          ? e.message
+          : task
+            ? `重试 #${task.id} 失败：${e.message || e}`
+            : `${kind === 'rank' ? '评分' : STAGE_LABEL[kind] || kind}没有启动：${e.message || e}`,
+      })
+    } finally {
+      if (task) setRetrying(null)
     }
   }
 
@@ -723,8 +763,12 @@ export default function Jobs() {
                     </button>
                   )}
                   {x.task && (
-                    <button className="divider-link" onClick={() => quickRun(x.task.kind)}>
-                      重跑
+                    <button
+                      className="divider-link"
+                      disabled={retrying === x.task.id}
+                      onClick={() => quickRun(x.task.kind, x.task)}
+                    >
+                      {retrying === x.task.id ? '重试中…' : '重试'}
                     </button>
                   )}
                 </span>
@@ -922,15 +966,21 @@ export default function Jobs() {
                     workflows.reload()
                   }}
                   onRun={async () => {
-                    const res = await fetch(
+                    const r = await fetch(
                       `/api/workflows/trigger/${encodeURIComponent(r.id)}`,
                       { method: 'POST' }
-                    ).then((x) => x.json().catch(() => null))
-                    setNotice(
-                      res?.task_id
-                        ? { kind: 'ok', text: `已按规则 ${r.id} 提交任务 #${res.task_id}。` }
-                        : { kind: 'alert', text: `规则 ${r.id} 没有提交任务（可能被错峰窗口或额度挡住）。` }
                     )
+                    const res = await r.json().catch(() => null)
+                    if (!r.ok) {
+                      setNotice({ kind: 'alert', text: detailMessage(res?.detail, `HTTP ${r.status}`) })
+                    } else if (res?.task_id) {
+                      setNotice({ kind: 'ok', text: res.message || `已按规则 ${r.id} 提交任务 #${res.task_id}。` })
+                    } else {
+                      setNotice({
+                        kind: 'alert',
+                        text: res?.message || `规则 ${r.id} 没有可处理的数据，本次未提交任务。`,
+                      })
+                    }
                     tasks.reload()
                     if (res?.task_id) pick(res.task_id)
                   }}
@@ -1506,10 +1556,7 @@ function OneOff({ sources, quotaExhausted, setNotice, onStarted }) {
       const r = await fetch(url, init)
       const data = await r.json().catch(() => null)
       if (!r.ok) {
-        const detail = data?.detail
-        throw new Error(
-          typeof detail === 'string' ? detail : detail ? JSON.stringify(detail) : `HTTP ${r.status}`
-        )
+        throw new Error(detailMessage(data?.detail, `HTTP ${r.status}`))
       }
       setNotice({ kind: 'ok', text: describe(kind, data) })
       onStarted(data?.task_id)
@@ -1632,6 +1679,14 @@ function describe(kind, d) {
   // 同步动作（抓取 / 评分 / 聚类）没有 task_id：说「已完成」，不说「已提交」。
   const verb = d.task_id != null ? '已提交' : '已完成'
   return bits.length ? `${kind}${verb}：${bits.join(' · ')}。` : `${kind}${verb}。`
+}
+
+/** FastAPI 的 detail 可能是字符串，也可能是我们自己的 {code, message} 对象。 */
+function detailMessage(detail, fallback) {
+  if (!detail) return fallback
+  if (typeof detail === 'string') return detail
+  if (typeof detail === 'object') return detail.message || detail.error || JSON.stringify(detail)
+  return String(detail)
 }
 
 function scorePair(label, v) {

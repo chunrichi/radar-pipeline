@@ -107,6 +107,15 @@ def api_open(req, timeout: int = 30, attempts: int = 4):
 # Wall-clock deadline for the whole run (0 = unlimited). Set from --deadline-s.
 DEADLINE = 0.0
 
+# A drain loop must not turn a provider hiccup into a request storm. 2026-10-20:
+# one overloaded hour produced 78 item failures on only 35 distinct articles,
+# because every batch that had a failure was immediately re-posted — three
+# failing batches landed inside 3 minutes (11:12 / 11:14 / 11:15). Cool down
+# after a failed batch, and give up on a source after a few consecutive ones;
+# the next timer fire retries the leftovers anyway.
+DEFAULT_FAILURE_COOLDOWN_S = 60.0
+DEFAULT_MAX_FAILED_BATCHES = 3
+
 
 def _out_of_time() -> bool:
     return bool(DEADLINE) and time.monotonic() >= DEADLINE
@@ -114,6 +123,22 @@ def _out_of_time() -> bool:
 
 def _time_left() -> float:
     return max(0.0, DEADLINE - time.monotonic()) if DEADLINE else float("inf")
+
+
+def _failure_cooldown(seconds: float) -> float:
+    """Sleep between a batch with failures and its retry, bounded by deadline.
+
+    Returns the seconds actually slept (0 when disabled or out of time). Split
+    out so the retry policy can be tested without a real API.
+    """
+    if seconds <= 0 or _out_of_time():
+        return 0.0
+    seconds = min(seconds, _time_left())
+    if seconds <= 0:
+        return 0.0
+    print(f"  ! batch had failures; cooling down {seconds:.0f}s before retrying")
+    time.sleep(seconds)
+    return seconds
 
 
 def post_classify(api: str, source: str, limit: int, pass_: Pass) -> dict:
@@ -221,6 +246,7 @@ def _run_pass(args, pass_: Pass) -> int:
             continue
         jobs_done = 0
         failures = 0
+        failed_batches = 0
         while True:
             if _out_of_time():
                 print(f"  ! deadline reached ({args.deadline_s}s), stopping this run")
@@ -288,6 +314,15 @@ def _run_pass(args, pass_: Pass) -> int:
                 # No progress — break to avoid an infinite loop
                 print("  ! no progress, breaking")
                 break
+            if failed:
+                failed_batches += 1
+                if failed_batches >= args.max_failed_batches:
+                    print(f"  ! {failed_batches} consecutive failed batches for "
+                          f"{source}, leaving the rest to the next timer run")
+                    break
+                _failure_cooldown(args.failure_cooldown_s)
+            else:
+                failed_batches = 0
         print()
 
     return grand_total
@@ -325,6 +360,14 @@ def main():
     p.add_argument("--wait-for-reset", action="store_true",
                    help="sleep until the quota reset when it lands inside the "
                         "deadline instead of exiting")
+    p.add_argument("--failure-cooldown-s", type=float,
+                   default=DEFAULT_FAILURE_COOLDOWN_S,
+                   help="cool-down before retrying rows a batch just failed on "
+                        "(0 disables)")
+    p.add_argument("--max-failed-batches", type=int,
+                   default=DEFAULT_MAX_FAILED_BATCHES,
+                   help="stop draining a source after this many consecutive "
+                        "failed batches; the next timer fire retries them")
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
 

@@ -131,27 +131,129 @@ export function useArmedAction(action, { timeout = 4000, guard = 300 } = {}) {
  * an entry; returning to the top loses the reader's place. Keyed by URL, so
  * each view keeps its own position, and only starts once the list has
  * actually rendered (an empty page is too short to scroll).
+ *
+ * Why the position is written *while scrolling*, not when the page unmounts:
+ * a route change swaps in the next route's DOM first, and the browser clamps
+ * `window.scrollY` to the (short) loading page before React runs the passive
+ * unmount cleanup. The old implementation read the position there and always
+ * saved `0` — the list really did come back to the top. The `scroll` event
+ * fires while the list is still on screen, so its last value is the true one.
+ *
+ * The browser's own restoration is switched off for the same reason: it
+ * fires before the SPA has grown the list back, so it can only clamp to 0.
  */
+const scrollMemory = new Map()
+
+function readScroll(key) {
+  let raw = scrollMemory.get(key) ?? null
+  try {
+    const stored = window.sessionStorage.getItem(key)
+    if (stored != null) raw = stored
+  } catch {
+    /* private mode: the in-memory copy still covers this tab */
+  }
+  if (raw == null || raw === '') return null
+  const y = Number(raw)
+  return Number.isFinite(y) ? y : null
+}
+
+function writeScroll(key, y) {
+  const value = String(Math.max(0, Math.round(y)))
+  scrollMemory.set(key, value)
+  try {
+    window.sessionStorage.setItem(key, value)
+  } catch {
+    /* the in-memory copy already keeps this tab's places */
+  }
+}
+
+if (typeof window !== 'undefined' && 'scrollRestoration' in window.history) {
+  try {
+    window.history.scrollRestoration = 'manual'
+  } catch {
+    /* older browsers: the list still restores once it is tall enough */
+  }
+}
+
 export function useScrollMemory(key, ready = true) {
   const restored = useRef(false)
 
+  // A new key is a new place: allow exactly one restore for it.
   useEffect(() => {
     restored.current = false
   }, [key])
 
   useEffect(() => {
-    if (!ready || restored.current) return
-    restored.current = true
-    const y = Number(sessionStorage.getItem(key) || 0)
-    if (y > 0) window.scrollTo(0, y)
-  }, [key, ready])
+    if (typeof window === 'undefined') return undefined
+    let frame = 0
+    const remember = () => {
+      frame = 0
+      writeScroll(key, window.scrollY)
+    }
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(remember)
+    }
+    const flush = () => {
+      if (frame) cancelAnimationFrame(frame)
+      remember()
+    }
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') flush()
+    }
+    window.addEventListener('scroll', onScroll, { passive: true })
+    // A tab that is closed / backgrounded never gets an unmount: keep these
+    // two as the last chance to record the position (they still see the list
+    // in place, unlike a route-change cleanup).
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', onHide)
+    return () => {
+      window.removeEventListener('scroll', onScroll)
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', onHide)
+      // Deliberately no write here — the DOM may already be the next route.
+      if (frame) cancelAnimationFrame(frame)
+    }
+  }, [key])
 
-  useEffect(
-    () => () => {
-      sessionStorage.setItem(key, String(window.scrollY))
-    },
-    [key],
-  )
+  // Restore once the list is actually tall enough to hold the position: a
+  // short page would clamp the scroll and lose it again. Two frames let the
+  // commit land and the browser lay the rows out; a couple of later passes
+  // cover the shell's status requests, whose late reflow above the list would
+  // otherwise let the browser's scroll anchoring carry the reader away from
+  // the saved offset. Manual scrolling cancels the remaining passes.
+  useEffect(() => {
+    if (!ready || restored.current) return undefined
+    restored.current = true
+    const saved = readScroll(key)
+    const target = saved && saved > 0 ? saved : 0
+    let cancelled = false
+    let touched = false
+    const timers = []
+    const onTouch = () => {
+      touched = true
+    }
+    const touchOpts = { passive: true }
+    window.addEventListener('wheel', onTouch, touchOpts)
+    window.addEventListener('touchstart', onTouch, touchOpts)
+    window.addEventListener('keydown', onTouch)
+    window.addEventListener('pointerdown', onTouch)
+    const apply = () => {
+      if (cancelled || touched) return
+      window.scrollTo(0, target)
+    }
+    requestAnimationFrame(() => requestAnimationFrame(apply))
+    for (const delay of [300, 900]) {
+      timers.push(setTimeout(apply, delay))
+    }
+    return () => {
+      cancelled = true
+      timers.forEach(clearTimeout)
+      window.removeEventListener('wheel', onTouch)
+      window.removeEventListener('touchstart', onTouch)
+      window.removeEventListener('keydown', onTouch)
+      window.removeEventListener('pointerdown', onTouch)
+    }
+  }, [key, ready])
 }
 
 /* ------------------------------------------------------------------ */
@@ -475,11 +577,27 @@ export function Scores({ article }) {
 /* ------------------------------------------------------------------ */
 
 /**
+ * The ordered neighbours of one entry, in the shape a detail page needs to
+ * flip through the list it came from. Titles ride along so the pager can say
+ * 「下一篇：《…》」 without a second request; ids alone would have made every
+ * flip fetch the neighbour just to label a button.
+ */
+export const readingPeers = (items) =>
+  (Array.isArray(items) ? items : [])
+    .filter((x) => x && x.id != null)
+    .map((x) => ({ id: x.id, title: x.title || '' }))
+
+/**
  * One reading entry: number, source line, title, summary, audience,
  * and a recommendation strip. Used by 阅读, 全局状态 and 今日早报 so
  * an article looks the same wherever it is met.
+ *
+ * `peers` is the whole *visible* list this entry belongs to, in order. It is
+ * carried in router state (not the URL) so the detail page can offer
+ * 上一篇/下一篇: reading is a loop, and every trip back to the list to find the
+ * next row breaks it. Omitted when a list has nothing to flip between.
  */
-export function Entry({ article: a, index, showSummary = true }) {
+export function Entry({ article: a, index, showSummary = true, peers, peersLabel }) {
   const rec = pct(a.recommendation)
   const attn = pct(a.attention_score)
   const audience = Array.isArray(a.audience_tags) ? a.audience_tags.slice(0, 3) : []
@@ -492,10 +610,16 @@ export function Entry({ article: a, index, showSummary = true }) {
   const viewed = hasState && a.viewed
   const starred = hasState && a.starred
 
+  const linkState = { from: loc.pathname + loc.search }
+  if (Array.isArray(peers) && peers.length > 1) {
+    linkState.peers = peers
+    if (peersLabel) linkState.peersLabel = peersLabel
+  }
+
   return (
     <Link
       to={`/articles/${a.id}`}
-      state={{ from: loc.pathname + loc.search }}
+      state={linkState}
       className="entry"
       data-read={viewed || undefined}
     >

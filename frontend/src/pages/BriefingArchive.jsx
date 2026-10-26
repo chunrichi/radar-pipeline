@@ -9,6 +9,7 @@ import {
   Pill,
   briefingAudioSrc,
   day,
+  readingPeers,
   reflow,
   stamp,
   useApi,
@@ -109,6 +110,8 @@ function ArchiveCard({ item, isToday }) {
 
   const items = Array.isArray(detail.data?.feed_items) ? detail.data.feed_items : []
   const shown = showAll ? items : items.slice(0, PREVIEW_N)
+  // 这一期的选集顺序：点开任一标题后，详情页可以顺着这一期翻下去。
+  const peers = readingPeers(items)
   const totalChars = detail.data?.host_script_chars ?? 0
   const duration = detail.data?.duration_seconds ?? item.duration_seconds ?? 0
   // feed_count 来自 meta，items 来自 articles 表 —— 条目被删过时两者会不等，
@@ -157,7 +160,16 @@ function ArchiveCard({ item, isToday }) {
           {shown.map((p, i) => (
             <li key={p.id ?? i}>
               <span className="archive-preview-num">{String(i + 1).padStart(2, '0')}</span>
-              <Link to={`/articles/${p.id}`} className="archive-preview-title">
+              <Link
+                to={`/articles/${p.id}`}
+                className="archive-preview-title"
+                state={{
+                  from: '/briefing/archive',
+                  ...(peers.length > 1
+                    ? { peers, peersLabel: `${day(item.date)} 早报` }
+                    : {}),
+                }}
+              >
                 {p.title}
               </Link>
               {p.category && <Pill kind="cat">{p.category}</Pill>}

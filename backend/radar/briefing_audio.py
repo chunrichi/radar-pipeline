@@ -91,9 +91,10 @@ TTS_RETRY = 2
 
 CHAT_MODEL = settings.llm_model  # 沿用 classify 阶段模型，确保 prompt-cache 命中率
 HOST_SCRIPT_MAX_CHARS = 4500     # 限制主持稿长度，避免 RSS 越界
-# MiniMax M3 先吐一大段 <think> 推理再给正文，1800 会被推理吃光、正文半句截断。
-# 8000 才够「推理 + 4500 字中文正文」。
-HOST_SCRIPT_MAX_TOKENS = 8000
+# MiniMax-M3.1-Flash 的思考深度默认拉到 max（LLM_THINKING_EFFORT），思考 token
+# 和正文共用 max_tokens：M3 时代 1800 会被 <think> 推理吃光、正文半句截断；
+# 现在按「4500 字中文正文 + 更深的思考过程」留足余量（12000）。
+HOST_SCRIPT_MAX_TOKENS = 12000
 # 正文里中文字符占「中文+拉丁」的比例下限：只用来抓「整篇没转成中文」。
 # 定得低是故意的 —— SAP、HANA、BTP、Claude Code、CLI 这类产品名在正常播报里
 # 占三四成很常见，阈值太高会误杀正常稿，而误杀的代价是当天没有早报。
@@ -355,13 +356,16 @@ def _item_line(it: dict, idx: int) -> str:
 
 
 def strip_think(raw: str) -> str:
-    """Return only the answer part of a MiniMax M3 response.
+    """Return only the answer part of a MiniMax response.
 
-    M3 emits a `<think>` reasoning block before the answer. If the block never
-    closed, `max_tokens` ran out inside the reasoning and there is no answer at
-    all — return "" so the caller retries instead of reading the reasoning out
-    loud (which is exactly what shipped on 2026-10-12: the mp3 opened with the
-    model's English planning notes).
+    Legacy MiniMax-M3 answers inlined a `<think>` reasoning block before the
+    answer; MiniMax-M3.1-Flash instead returns reasoning separately from the
+    chat-completions `content`, so this is now a defensive guard. It still
+    matters for the legacy shape: an unclosed block means `max_tokens` ran out
+    inside the reasoning and there is no answer at all — return "" so the
+    caller retries instead of reading the reasoning out loud (which is exactly
+    what shipped on 2026-10-12: the mp3 opened with the model's English
+    planning notes).
     """
     text = raw or ""
     if "<think>" not in text:
@@ -413,8 +417,9 @@ def render_host_script(feed: list[dict]) -> str:
     """Ask the chat LLM to compose a connected spoken script from the feed.
 
     Uses the same OpenAI client + model as the classify stage so any prompt-
-    cache (Anthropic-compat path) keeps warming. The answer is stripped of the
-    M3 `<think>` block and checked for Chinese-ness; a script that fails is
+    cache (Anthropic-compat path) keeps warming. The thinking depth comes from
+    `LLM_THINKING_EFFORT` (default max); the answer is still stripped of a
+    legacy `<think>` block and checked for Chinese-ness; a script that fails is
     regenerated once and then raises, so a broken mp3 never ships.
     """
     if not feed:
@@ -437,6 +442,8 @@ def render_host_script(feed: list[dict]) -> str:
             messages=messages,
             temperature=0.4,
             max_tokens=HOST_SCRIPT_MAX_TOKENS,
+            # Thinking depth ("思考深度"); thinking tokens count toward max_tokens.
+            **settings.openai_reasoning_extra_body(),
         )
         raw = resp.choices[0].message.content or ""
         text = prepare_script(raw)

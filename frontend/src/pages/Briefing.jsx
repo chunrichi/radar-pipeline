@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import {
   Divider,
   Empty,
@@ -8,31 +8,70 @@ import {
   Loading,
   PageHead,
   briefingAudioSrc,
+  getSessionId,
+  readingPeers,
   reflow,
   todayLabel,
   useApi,
+  useScrollMemory,
 } from '../ui'
 
 /**
  * 今日早报 — the day's picks, read end to end.
  *
- * No tabs and no filters: a briefing is read, not browsed. It is the
- * same entry component as 阅读 so an article cannot look like two
- * different things depending on where it was met.
+ * No tabs: a briefing is read, not browsed. The one filter — 只看未读 — only
+ * hides entries this device has already opened; it never re-picks or
+ * reorders the day's selection. It is the same entry component as 阅读 so an
+ * article cannot look like two different things depending on where it was met.
  *
  * The list comes from /api/briefing/feed, which runs the *same* selection
  * the audio uses (过去 24h 新入库 + 未播报过的兜底) — the page and the
  * mp3 must never be two different briefings.
  */
 export default function Briefing() {
-  const feed = useApi('/api/briefing/feed?limit=12')
+  const [params, setParams] = useSearchParams()
+  const location = useLocation()
+  // 本设备身份：服务端据此把 viewed / starred 打在条目上。没有它响应里
+  // 就没有这些字段，页面自动退回「无已读态」的旧行为（见 hasReadState）。
+  const session = useMemo(() => getSessionId(), [])
+  const feed = useApi(
+    `/api/briefing/feed?limit=12&session=${encodeURIComponent(session)}`,
+  )
   const stats = useApi('/api/stats')
   const audio = useApi('/api/briefing/audio/status')
   const script = useApi('/api/briefing/script')
   const [playerOpen, setPlayerOpen] = useState(false)
   const audioRef = useRef(null)
 
-  const items = feed.data?.items || []
+  // 「今日精选」的全部条目。下面的 items 可能被「只看未读」过滤过，
+  // 所以页面上描述选集规模的数字一律用 allItems.length，避免同一个
+  // 页面在开关前后对「多少条」给出互相矛盾的说法。
+  const allItems = feed.data?.items || []
+  // 只有服务端按 session 标注过，`viewed` 才是已知事实；缺字段＝未知，
+  // 不冒充「未读」（老服务端 / 无 session 时开关整个不出现）。
+  const hasReadState = allItems.length > 0 && allItems.every((a) => 'viewed' in a)
+  const unreadOnly = hasReadState && params.get('unread') === '1'
+  const items = unreadOnly ? allItems.filter((a) => a.viewed !== true) : allItems
+  const readCount = allItems.filter((a) => a.viewed === true).length
+  // 早报是「从第一条读到第十二条」的阅读顺序：把这份顺序交给详情页翻页，
+  // 与「只看未读」过滤后的可见顺序保持一致。
+  const peers = useMemo(() => readingPeers(items), [items])
+
+  // 开关只改 URL（replace，不往历史里堆记录）：刷新/回退后状态不变，
+  // 也不重新请求 —— feed 始终是那 12 条，过滤只在客户端发生。
+  const toggleUnread = () => {
+    const next = new URLSearchParams(params)
+    if (unreadOnly) next.delete('unread')
+    else next.set('unread', '1')
+    setParams(next, { replace: true })
+  }
+
+  // 位置记忆按完整 URL（含 unread）分隔，开关前后各记各的滚动位置。
+  useScrollMemory(
+    `radar-scroll:${location.pathname}${location.search}`,
+    allItems.length > 0,
+  )
+
   const classified = (stats.data?.by_category || [])
     .filter((c) => c.c !== '(unclassified)' && c.c !== '')
     .reduce((s, c) => s + c.n, 0)
@@ -60,13 +99,13 @@ export default function Briefing() {
       <PageHead
         title="今日早报"
         facts={[
-          { label: '精选', value: feed.data == null ? '—' : `${items.length} 条` },
+          { label: '精选', value: feed.data == null ? '—' : `${allItems.length} 条` },
           {
             label: '已分类',
             value: stats.data == null ? '—' : classified.toLocaleString('en-US'),
           },
         ]}
-        lede={`${items.length} 条选集 · 每日 07:05 合成音频，与今晨 mp3 同源`}
+        lede={`${allItems.length} 条选集 · 每日 07:05 合成音频，与今晨 mp3 同源`}
         phoneLean
       />
 
@@ -92,8 +131,8 @@ export default function Briefing() {
           </p>
         )}
         <span className="page-lede flush">
-          {items.length > 0
-            ? `读完早报大约需要 ${Math.max(1, Math.round(items.length * 0.6))} 分钟。`
+          {allItems.length > 0
+            ? `读完早报大约需要 ${Math.max(1, Math.round(allItems.length * 0.6))} 分钟。`
             : '早报按已分类条目生成。'}
         </span>
       </div>
@@ -137,18 +176,56 @@ export default function Briefing() {
           </Link>
         </Divider>
 
+        {hasReadState && (
+          <div className="section-tools">
+            <span className="page-lede flush">
+              已读 {readCount} / {allItems.length}
+            </span>
+            <button
+              type="button"
+              className="quiet toggle-unread"
+              aria-pressed={unreadOnly}
+              onClick={toggleUnread}
+            >
+              {unreadOnly ? '显示全部' : '只看未读'}
+            </button>
+          </div>
+        )}
+
         {feed.error ? (
           <Failed what="今日精选" error={feed.error} onRetry={feed.reload} />
         ) : feed.loading && !feed.data ? (
           <Loading />
         ) : items.length === 0 ? (
-          <Empty hint="早报每天 07:05 生成；也可以去「任务」页触发一次分类。">
-            过去 24 小时还没有新入库且已分类的条目。
-          </Empty>
+          unreadOnly ? (
+            <Empty
+              hint={
+                <>
+                  读过的条目仍留在今天的选集里。
+                  {' '}
+                  <button type="button" className="linklike" onClick={toggleUnread}>
+                    显示全部
+                  </button>
+                </>
+              }
+            >
+              今天的条目都读过了。
+            </Empty>
+          ) : (
+            <Empty hint="早报每天 07:05 生成；也可以去「任务」页触发一次分类。">
+              过去 24 小时还没有新入库且已分类的条目。
+            </Empty>
+          )
         ) : (
           <div className="rows">
             {items.map((a, i) => (
-              <Entry key={a.id} article={a} index={i + 1} />
+              <Entry
+                key={a.id}
+                article={a}
+                index={i + 1}
+                peers={peers}
+                peersLabel="今日早报"
+              />
             ))}
           </div>
         )}

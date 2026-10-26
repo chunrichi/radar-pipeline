@@ -2289,9 +2289,28 @@ input::placeholder {
   border-bottom: 1px solid var(--rule);
 }
 
-/* 手机上控制区折成一行；桌面端这一对开关完全不参与布局。 */
-.chrome-toggle {
+/* 阅读栏：桌面上这一行就是原来的 tabs；「只看未读 / 筛选」只在手机出现。 */
+.quick-toggle,
+.filter-toggle {
   display: none;
+}
+
+/* 「已读 / 未读」一行：早报的今日精选用它把已读挡在背后。 */
+.section-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+/* An active 只看未读 is the pressed state of a quiet button, not a second
+   visual language: same ink, filled. */
+button.toggle-unread[aria-pressed="true"] {
+  background: var(--struct);
+  border-color: var(--struct);
+  color: #fff;
 }
 
 /* 「加载更多」与终点标记：列表不在沉默里截断。 */
@@ -2319,6 +2338,58 @@ input::placeholder {
 
 .detail-back:hover {
   color: var(--ink);
+}
+
+/* 阅读详情的一行导航：返回在左，翻页在右。翻页沿用 .seg 的语言 ——
+   一条共享的 rule + 平面按钮 —— 但保持安静：它不该和标题抢注意力。 */
+.detail-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 22px;
+}
+
+.detail-nav .detail-back {
+  margin-bottom: 0;
+}
+
+.detail-pager {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--rule-2);
+  background: transparent;
+}
+
+.detail-pager .pager-step {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--struct);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.detail-pager .pager-step:hover:not(:disabled) {
+  background: var(--sel);
+  color: var(--ink);
+}
+
+.detail-pager .pager-step:disabled {
+  background: transparent;
+  color: var(--ink-3);
+}
+
+.detail-pager .pager-pos {
+  padding: 0 10px;
+  border-left: 1px solid var(--rule-2);
+  border-right: 1px solid var(--rule-2);
+  font-size: 12px;
+  color: var(--ink-3);
+  white-space: nowrap;
 }
 
 .detail-title {
@@ -2447,6 +2518,78 @@ button.star[aria-pressed="true"] {
   color: var(--ink);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* 文末的翻页：读完一篇之后，「下一篇」应该就在视线尽头。
+   一条 rule 分成两半，和全站的 row 语言一致，不引入卡片。 */
+.detail-continue {
+  margin-top: 34px;
+  padding-top: 14px;
+  border-top: 1px solid var(--rule-2);
+}
+
+.detail-continue-pos {
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.detail-continue-nav {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border: 1px solid var(--rule);
+}
+
+.continue-step {
+  display: grid;
+  align-content: center;
+  gap: 3px;
+  min-height: 64px;
+  padding: 12px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 14px;
+  text-align: left;
+}
+
+.continue-step + .continue-step {
+  border-left: 1px solid var(--rule);
+}
+
+.continue-step:hover:not(:disabled) {
+  background: var(--sel);
+}
+
+.continue-step:disabled {
+  background: transparent;
+  cursor: default;
+}
+
+.continue-next {
+  text-align: right;
+}
+
+.continue-dir {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+}
+
+.continue-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--struct);
+}
+
+.continue-step:disabled .continue-title {
+  font-weight: 400;
+  color: var(--ink-3);
 }
 
 /* ===========================================================
@@ -3203,29 +3346,82 @@ table.matrix tfoot td {
     display: inline;
   }
 
-  /* 控制区折成一行：默认收起，点开才展开 5 个视图与筛选。 */
-  .chrome-toggle {
+  /* 阅读栏：视图 tabs 常显、横向滚动（不再折进「筛选」、也不再一字一行
+     竖排）；右侧是 44px 的「只看未读」与「筛选」。 */
+  .reading-bar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    width: 100%;
-    min-height: 44px;
+    gap: 8px;
     margin-top: 14px;
-    padding: 0 12px;
-    border: 1px solid var(--rule-2);
-    background: var(--sheet);
-    color: var(--ink);
-    font-size: 13px;
+    border-bottom: 1px solid var(--rule);
   }
 
-  .chrome-toggle:hover:not(:disabled) {
+  .reading-bar .tabs {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 44px;
+    margin: 0;
+    border-bottom: 0;
+    align-items: stretch;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .reading-bar .tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .reading-bar .tab {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    margin: 0;
+    padding: 0 14px;
+    white-space: nowrap;
+    border-bottom: 3px solid transparent;
+  }
+
+  .reading-bar .tab[aria-current="page"] {
+    border-bottom-color: var(--struct);
+  }
+
+  .quick-toggle,
+  .filter-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    min-height: 44px;
+    padding: 0 12px;
+    background: transparent;
+    border: 1px solid var(--rule-2);
+    color: var(--struct);
+    font-size: 13px;
+    white-space: nowrap;
+  }
+
+  .quick-toggle {
+    padding: 0 10px;
+    font-size: 12px;
+  }
+
+  .quick-toggle:hover:not(:disabled),
+  .filter-toggle:hover:not(:disabled) {
     background: var(--sel);
     border-color: var(--struct);
   }
 
-  .chrome-toggle-cta {
-    color: var(--struct);
+  .quick-toggle[aria-pressed="true"],
+  .filter-toggle[aria-expanded="true"] {
+    background: var(--struct);
+    border-color: var(--struct);
+    color: #fff;
+  }
+
+  .filter-count {
+    margin-left: 4px;
     font-weight: 600;
   }
 
@@ -3235,6 +3431,15 @@ table.matrix tfoot td {
 
   .view-chrome[data-open="true"] {
     display: block;
+  }
+
+  /* 早报的「已读 / 只看未读」行要在手机上够手指。 */
+  .section-tools {
+    min-height: 52px;
+  }
+
+  .toggle-unread {
+    min-height: 44px;
   }
 
   /* Everything you can press is at least 44px on a phone. */
@@ -3373,6 +3578,34 @@ table.matrix tfoot td {
 
   .detail-title {
     font-size: 25px;
+  }
+
+  /* 手机上的翻页：按钮各自 ≥44px；一行放不下时翻页条整体换到第二行。
+     文末两栏改成上下两行，中文标题在 165px 的半栏里读不全。 */
+  .detail-nav {
+    gap: 4px 12px;
+  }
+
+  .detail-pager .pager-step {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+
+  .detail-pager .pager-pos {
+    padding: 0 8px;
+  }
+
+  .detail-continue-nav {
+    grid-template-columns: 1fr;
+  }
+
+  .continue-step + .continue-step {
+    border-left: 0;
+    border-top: 1px solid var(--rule);
+  }
+
+  .continue-next {
+    text-align: left;
   }
 
   .detail-summary {
