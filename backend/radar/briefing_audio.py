@@ -64,6 +64,7 @@ from sqlalchemy import text
 from . import clock
 from .config import settings
 from .db import mysql_session
+from .personalize import source_family
 from .schema import capabilities, eligible
 
 
@@ -224,7 +225,8 @@ def merge_picks(primary: list[dict], backfill: list[dict],
 
 
 def balance_by_source(pool: list[dict], limit: int,
-                      max_share: float = BRIEFING_MAX_SHARE) -> tuple[list[dict], bool]:
+                      max_share: float = BRIEFING_MAX_SHARE,
+                      family_of=None) -> tuple[list[dict], bool]:
     """Spread the seats across sources; return them in the pool's own rank order.
 
     Why this exists: the window is fed unevenly. On 2026-10-12 the last 24h held
@@ -239,7 +241,13 @@ def balance_by_source(pool: list[dict], limit: int,
     the briefing. The cap is soft: if the other sources run out of candidates
     before the briefing is full, the remaining seats go back to whoever has
     them (a quiet day with one source must still produce a full briefing).
-    Pure function — testable without a database.
+
+    `family_of` groups source names before counting. The live briefing passes
+    `personalize.source_family`, because `Vibe-Coding` and
+    `Vibe-Coding-Daily` are one dev.to pipeline: counting them separately let
+    the two names take 10 of 12 seats while SAP got 2, which is both lopsided
+    and at odds with the reader's favorites. Pure function — testable without
+    a database.
 
     Returns ``(picked_rows, cap_broken)``: the second value tells the caller
     whether the soft `max_share` cap was violated (one source filled more
@@ -254,9 +262,13 @@ def balance_by_source(pool: list[dict], limit: int,
     picked_ids: set[int] = set()
     counts: dict[str, int] = {}
 
-    def take(row: dict) -> None:
+    def bucket(row: dict) -> str:
         src = row.get("source") or ""
-        counts[src] = counts.get(src, 0) + 1
+        return family_of(src) if family_of else src
+
+    def take(row: dict) -> None:
+        key = bucket(row)
+        counts[key] = counts.get(key, 0) + 1
         picked.append(row)
         picked_ids.add(int(row["id"]))
 
@@ -264,7 +276,7 @@ def balance_by_source(pool: list[dict], limit: int,
     for row in pool:                      # 覆盖：每个来源先拿一席
         if len(picked) >= limit:
             break
-        if (row.get("source") or "") in counts:
+        if bucket(row) in counts:
             continue
         take(row)
 
@@ -273,7 +285,7 @@ def balance_by_source(pool: list[dict], limit: int,
             break
         if int(row["id"]) in picked_ids:
             continue
-        if counts.get(row.get("source") or "", 0) >= per_source_cap:
+        if counts.get(bucket(row), 0) >= per_source_cap:
             continue
         take(row)
 
@@ -282,7 +294,7 @@ def balance_by_source(pool: list[dict], limit: int,
             break
         if int(row["id"]) in picked_ids:
             continue
-        if counts.get(row.get("source") or "", 0) >= per_source_cap:
+        if counts.get(bucket(row), 0) >= per_source_cap:
             cap_broken = True  # 软上限被打破 —— 让前端看到这次选集失衡
         take(row)
 
@@ -310,7 +322,8 @@ def pick_feed(date: datetime, limit: int = 12) -> list[dict]:
                           since=until - timedelta(days=BRIEFING_BACKFILL_DAYS),
                           until=since)
     pool = merge_picks(primary, backfill, briefed, cap)
-    out, cap_broken = balance_by_source(pool, limit)
+    # 按来源家族均衡：两个 dev.to source 名不能合起来吃掉 10/12 个席位。
+    out, cap_broken = balance_by_source(pool, limit, family_of=source_family)
     # 软上限被打破 → 把 0.5 这条约定的不守，在 UI 上明确告知读者。
     if cap_broken:
         for r in out:

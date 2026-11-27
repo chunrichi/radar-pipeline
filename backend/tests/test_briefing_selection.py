@@ -123,6 +123,21 @@ def test_balance_caps_a_dominant_source():
     assert cap_broken is False
 
 
+def test_balance_groups_devto_source_names_into_one_family():
+    """Vibe-Coding + Vibe-Coding-Daily are one dev.to family, not two seats."""
+    from radar.personalize import source_family
+    pool = ([_srow(i, "Vibe-Coding") for i in range(1, 13)]
+            + [_srow(100 + i, "Vibe-Coding-Daily") for i in range(1, 13)]
+            + [_srow(200 + i, "SAP-RSS") for i in range(1, 13)])
+    out, cap_broken = balance_by_source(
+        pool, 12, max_share=0.5, family_of=source_family)
+    assert len(out) == 12
+    devto = sum(1 for r in out if source_family(r["source"]) == "vibe")
+    sap = sum(1 for r in out if source_family(r["source"]) == "sap")
+    assert (devto, sap) == (6, 6), (devto, sap)
+    assert cap_broken is False
+
+
 def test_balance_keeps_pool_rank_order_not_coverage_order():
     pool = [_srow(1, "A"), _srow(2, "B"), _srow(3, "A"), _srow(4, "A")]
     out, _ = balance_by_source(pool, 3, max_share=0.5)

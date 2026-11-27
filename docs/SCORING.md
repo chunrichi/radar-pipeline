@@ -85,7 +85,8 @@
 * **推荐**（`/api/articles/feed?feed=for-you`）：按 `personal_score`，
   没有画像时退回 `rank_score`；
 * **今日早报**（`/api/briefing/feed`、音频）：同一份快照按
-  `COALESCE(personal_score, rank_score)` 取 12 条，再执行"单一来源 ≤ 50%"的上限；
+  `COALESCE(personal_score, rank_score)` 取 12 条，再按**来源家族**执行"单一来源 ≤ 50%"——
+  SAP 与 dev.to 各自最多 6 席，避免两个 dev.to source 名合起来吃掉 10 席；
 * **热门**：关注度 × 新鲜度，7 天窗口，保持通用；
 * **最新 / 全部**：按发布时间，保持通用；
 * **同话题**：按簇内最佳成员的 rank_score，保持通用。
