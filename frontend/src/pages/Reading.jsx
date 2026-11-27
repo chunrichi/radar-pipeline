@@ -26,7 +26,7 @@ import {
  */
 
 const TABS = [
-  { id: 'for-you', label: '推荐', feed: 'for-you', hint: '按 rank_score 排序' },
+  { id: 'for-you', label: '推荐', feed: 'for-you', hint: '按个人偏好分排序（收藏每 3 天校准）' },
   { id: 'trending', label: '热门', feed: 'trending', hint: '近 7 天关注度加权' },
   { id: 'fresh', label: '最新', feed: 'fresh', hint: '按发布时间倒序' },
   { id: 'starred', label: '已收藏', feed: 'starred', hint: '按收藏时间倒序' },
@@ -282,7 +282,7 @@ export default function Reading() {
         meta={`ARCHIVE · ${total == null ? '—' : n(total)} 条已编目${
           sourceOptions.length > 0 ? ` · ${sourceOptions.length} 个来源` : ''
         }`}
-        lede="推荐按 rank_score 排序；没评估过的分数写「未评估」，不当作 0。"
+        lede="推荐按个人偏好分排序：收藏每 3 天校准一次权重与类别偏好；没有画像时退回 rank_score。没评估过的分数写「未评估」，不当作 0。"
         facts={[
           {
             label: '本屏',

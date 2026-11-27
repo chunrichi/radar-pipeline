@@ -32,10 +32,11 @@ RSS / dev.to → MySQL → OpenAI 兼容 LLM → FastAPI + React 看板
 - **多源抓取**：内置 SAP Community RSS（Technology / Blog 版块）与 dev.to 标签流两个抓取器，抓取器无 LLM 调用、按主机限速（全局跨进程锁 + 每主机间隔 + 403 退避）。
 - **LLM 分类与多维评分**：一次调用同时产出分类、中文摘要、原文提取，以及 4 个质量维度（开发价值 / 新颖度 / 实用性 / 推荐度）+ 关注度、受众标签、聚类提示。带字段漂移归一化、`<think>` 剥离、JSON Schema 降级与配额识别。
 - **原文捕获**：Firecrawl 或纯 HTTP 抓正文 → 存 MySQL `content` + 落地 `data/content/*.md` 镜像；正文缺失的行在正文补回后会自动升级重评。
-- **排序与聚类**：`rank_score = 0.35·关注度 + 0.25·新颖度 + 0.15·行为 + 0.15·推荐度 + 0.10·实用性`；话题热度与新颖度用本地词法计算（不花额度），同一事件跨来源归入 cluster。
+- **排序与聚类**：`rank_score = 0.35·关注度 + 0.25·新颖度 + 0.15·热门度 + 0.15·推荐度 + 0.10·实用性 + 0.05·行为`（按存在的信号归一化）；话题热度与新颖度用本地词法计算（不花额度），同一事件跨来源归入 cluster。
+- **收藏驱动的偏好校准**：从 `user_signals` 的最新收藏/取消收藏学习六维权重与类别偏好，生成 `personal_score`，每 3 天自动校准一次（本地、免费、可回滚）；「推荐」与「今日早报」用它排序，「热门 / 最新 / 全部」保持通用。设计与实测见 [docs/SCORING.md](docs/SCORING.md)。
 - **任务可观测**：Workflow → Task → Attempt 三层任务模型，SSE 实时推送；前端「管线」页把**步进**（横向时间轴 + 抓取/分类/评分/聚类四步）、**条目**（逐条分类与评分状态）、失败信箱、运行台、维护与台账收在同一块「播出安全板」里。抓取是批次，分类/评分是逐条 —— 队列与每条的处理状态由 `GET /api/pipeline/board` 一次给全。
 - **每日早报（含音频）**：每天 07:05 按同一套选集生成中文口播稿并合成为 mp3，页面可边看边听。
-- **浏览行为反馈**：匿名 session 埋点（view / open / star / dwell）→ `user_signals` 表 → 72h 半衰期加权回写排序。
+- **浏览行为反馈**：匿名 session 埋点（view / open / star / dwell / skip）→ `user_signals` 表 → 72h 半衰期加权回写 `user_signal_score`；收藏与取消收藏取「最新一次决策」，取消后不会残留旧的收藏加分。
 - **内容治理**：软删除 + 宽限期物理清理（`curate.py`），每步可逆。
 - **MCP 服务**：内置 MCP（Model Context Protocol）server，把搜索、阅读、早报、统计、任务暴露成工具，AI 客户端（Claude Desktop / Claude Code / Cursor / DSH 等）可直接调用；抓取/分类等写操作默认关闭（`MCP_ALLOW_ACTIONS=1` 才出现）。stdio 与 HTTP 两种传输，JSON-RPC 用标准库实现，不新增运行依赖；看板「接入」页（`/access`）把端点与客户端配置做成可复制块。
 - **精读与联网搜索**：阅读详情页一键对全文做结构化精读 —— PydanticAI 驱动的 agent 分块读完正文、按需调用 DeepSeek 搜索补齐背景，最后由 MiniMax 写成带引用与局限说明的报告；相位、检索与阅读进度实时流式显示，报告缓存进 MySQL，重复打开不再花额度。面板内也能单独搜网上资料。
@@ -215,6 +216,7 @@ python scripts/backfill_enrich.py --limit 20                    # 抓正文（Fi
 | `scripts/backfill_classify.py` | 分类/重评回填；支持 `--only-with-body`、`--upgrade-stale`、`--deadline-s`、`--wait-for-reset`、`--failure-cooldown-s`、`--max-failed-batches` |
 | `scripts/backfill_enrich.py` | 抓正文 + 落地 markdown 镜像 |
 | `scripts/backfill_scores.py` | 词法重算话题热度与新颖度（免费、不花额度） |
+| `scripts/calibrate_rank.py` | 用收藏校准个人偏好（默认演练；`--apply` 写画像并重算 personal_score） |
 | `scripts/backfill_pub_dates.py` | 修复缺失 / 错误的发布时间 |
 | `scripts/curate.py` | 垃圾内容 `--scan` / `--apply` / `--restore-*` / `--purge` |
 | `scripts/build_briefing_audio.py` | 生成当日早报文稿与 mp3 |
@@ -357,6 +359,7 @@ API 启动时的幂等迁移会创建 `article_deepreads` 表。填 `DEEPSEEK_AP
 | `radar-classify.timer` | 每 30 分钟 | 分类，直到配额窗口用尽 |
 | `radar-enrich.timer` | 每 5 小时（配额重置后 10 分钟） | 抓正文 |
 | `radar-curate.timer` | 每天 04:20 | 软删除与过期清理 |
+| `radar-calibrate.timer` | 每 3 天（启动后 15 分钟首次） | 收藏校准排序偏好（无 LLM） |
 | `radar-briefing-audio.timer` | 每天 07:05 | 早报音频 |
 
 单元里的 `@APP_DIR@` / `@VENV_PYTHON@` 由部署脚本替换：
@@ -407,6 +410,8 @@ docs/screenshots/   # README 截图
 - **正文决定可信度**：只有拿到正文的行才会在「升级档」重评（`classify_input` 记录当次评的是正文还是摘要），因此评分不会长期建立在摘要上。
 - **可逆的治理**：删除先软删并记录原因，超过宽限期才物理清理。
 - **免费的先算**：话题热度、新颖度、聚类提示这类能本地算的绝不用 LLM；embedding 表已废弃（词法更便宜且够用）。
+- **内容分与偏好分分开**：LLM 只回答「这篇文章是什么」，固定提示词保证语料可比与缓存命中；「你喜不喜欢」由收藏驱动的 `personal_score` 在排序层回答，删掉一个 JSON 即可回滚，不必为 2 万篇重跑额度。
+- **校准要有守卫**：收藏少于 25 条不启用；没有新收藏就不跑；5 折验证不优于通用基线就保留旧画像；单轮权重/类别偏好变动有上限。详见 [docs/SCORING.md](docs/SCORING.md)。
 - **测试不需要外部依赖**：`backend/tests/` 覆盖配额窗口、词法、聚类、治理、调度等逻辑，直接 `pytest` 即可。
 - **管线按步骤拆开**：抓取按来源成批，分类/评分/聚类逐条进行；`GET /api/pipeline/board?limit=&status=all|pending|failed` 一次返回队列计数、最近一次分类运行与每条文章的四段状态，页面不再靠多个端点拼同一瞬间的图。
 - **一套逻辑两个入口**：MCP 工具不复制 SQL，直接复用 `radar/api.py` 的业务函数 —— 排序、可用性过滤、软删除语义在网页和 AI 客户端之间天然一致；协议层零新增依赖，服务器 `_vendor/` 不用重新打包。

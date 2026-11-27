@@ -25,6 +25,9 @@ written before it existed):
   - purge-daily        daily: physically delete rows marked > grace_days ago
   - enrich-SAP-RSS     every 5h: capture original bodies, 10 min after each
                        Token Plan reset (Firecrawl/HTTP)
+  - calibrate-3d       every 3 days: recalibrate the favorite-driven ranking
+                       profile from stars (local, free, no LLM); the systemd
+                       timer is what actually fires it
 
 **The interval is a promise about the systemd timer.** `/api/health/pipeline`
 calls a stage stale when `now - latest > interval × 2`, and in this deploy the
@@ -102,6 +105,11 @@ DEFAULT_RULES: list[dict] = [
     {"id": "enrich-SAP-RSS",     "kind": "enrich",   "source": "SAP-RSS",
      "interval_min": 300, "batch": 20, "only_failed": True,
      "enabled": True},
+    # Preference calibration: reads 收藏, writes data/preference_profile.json
+    # and the personal_score column. Free (no network/LLM), so it never waits
+    # for the Token Plan window. 4320 min == radar-calibrate.timer.
+    {"id": "calibrate-3d",       "kind": "calibrate", "source": "*",
+     "interval_min": 4320, "enabled": True},
 ]
 
 # Rules whose work spends LLM quota. Only these are held back when
@@ -365,6 +373,22 @@ def _run_rule(rule: dict) -> int:
         result = curation.purge(grace_days=int(rule.get("grace_days", 7)),
                                 limit=int(rule.get("batch", 5000)))
         return _make_synthetic_task(rule, "done", extra={"purge": result})
+
+    if rule["kind"] == "calibrate":
+        from . import personalize
+        try:
+            result = personalize.calibrate(
+                apply=True, force=bool(rule.get("force", False)))
+        except personalize.CalibrationBusy as e:
+            return _make_synthetic_task(rule, "error", error=str(e))
+        return _make_synthetic_task(rule, "done", extra={"calibrate": {
+            "applied": result.get("applied"),
+            "reason": result.get("reason"),
+            "stars": (result.get("stats") or {}).get("stars"),
+            "cv_auc": (result.get("metrics") or {}).get("cv_auc"),
+            "baseline_auc": (result.get("metrics") or {}).get("baseline_auc"),
+            "personal_scores_updated": result.get("personal_scores_updated"),
+        }})
 
     if rule["kind"] == "enrich":
         from . import enrich

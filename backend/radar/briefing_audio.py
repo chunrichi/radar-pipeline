@@ -64,7 +64,7 @@ from sqlalchemy import text
 from . import clock
 from .config import settings
 from .db import mysql_session
-from .schema import eligible
+from .schema import capabilities, eligible
 
 
 # ----- Config -----
@@ -143,6 +143,14 @@ _FEED_ORDER = """COALESCE(rank_score, 0) DESC,
        COALESCE(pub_date, NOW()) DESC,
        id DESC"""
 
+# 推荐早报也吃个人偏好：personal_score 不存在或为空时自动退回 rank_score。
+# 收藏偏好只是软倾向，单一来源 50% 的硬上限仍由 balance_by_source 执行。
+_PERSONAL_FEED_ORDER = """COALESCE(personal_score, rank_score, 0) DESC,
+       COALESCE(attention_score, 0) DESC,
+       COALESCE(recommendation, 0) DESC,
+       COALESCE(pub_date, NOW()) DESC,
+       id DESC"""
+
 
 def window_bounds(day: datetime) -> tuple[datetime, datetime]:
     """The window a briefing for `day` covers: [前一天 07:00, 当天 07:00)。
@@ -164,9 +172,16 @@ def _fetch(cap: int, since: datetime, until: datetime | None = None) -> list[dic
     if until is not None:
         where.append("created_at < :until")
         params["until"] = until
-    sql = (f"SELECT {_FEED_COLUMNS} FROM articles\n"
+    # The preview/audio selection is one snapshot; ranking it by the learned
+    # preference is what makes 今日 follow the reader without a second pipeline.
+    # Column presence is checked, not assumed: a freshly deployed API can run
+    # one briefing before the v7 migration lands, and that must not 500.
+    has_personal = "personal_score" in capabilities()
+    cols = _FEED_COLUMNS + (", personal_score" if has_personal else "")
+    order = _PERSONAL_FEED_ORDER if has_personal else _FEED_ORDER
+    sql = (f"SELECT {cols} FROM articles\n"
            f"WHERE {' AND '.join(where)}\n"
-           f"ORDER BY {_FEED_ORDER}\nLIMIT :cap")
+           f"ORDER BY {order}\nLIMIT :cap")
     with mysql_session() as s:
         rows = s.execute(text(sql), params).fetchall()
     return [dict(r._mapping) for r in rows]

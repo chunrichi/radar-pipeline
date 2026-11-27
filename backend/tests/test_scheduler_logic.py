@@ -67,6 +67,7 @@ TIMER_RULE_KINDS = {
     "radar-classify.timer": ("classify",),
     "radar-enrich.timer": ("enrich",),
     "radar-curate.timer": ("curate", "purge"),
+    "radar-calibrate.timer": ("calibrate",),
 }
 
 
@@ -74,9 +75,19 @@ def _largest_gap_min(unit_text: str) -> int:
     """A timer's biggest interval between two fires, in minutes.
 
     Enough systemd for the shapes this deploy uses: `hourly`, `*:10,40:00`
-    (fixed minutes every hour) and `*-*-* 00,05,10,15,20:10:00` (hour list, one
-    minute). Anything else raises instead of guessing.
+    (fixed minutes every hour), `*-*-* 00,05,10,15,20:10:00` (hour list, one
+    minute) and `OnUnitActiveSec=3d` (monotonic, used by the preference
+    calibration so month boundaries cannot shrink the gap). Anything else
+    raises instead of guessing.
     """
+    active = next((l.split("=", 1)[1].strip() for l in unit_text.splitlines()
+                   if l.strip().startswith("OnUnitActiveSec=")), None)
+    if active:
+        spec = active.lower()
+        for suffix, per in (("min", 1), ("d", 1440), ("h", 60), ("m", 1), ("s", 1/60)):
+            if spec.endswith(suffix):
+                return int(round(float(spec[:-len(suffix)]) * per))
+        raise AssertionError(f"cannot read OnUnitActiveSec={active}")
     spec = next(l.split("=", 1)[1].strip() for l in unit_text.splitlines()
                 if l.strip().startswith("OnCalendar="))
     if spec == "hourly":
@@ -141,6 +152,8 @@ def test_quota_gate_only_covers_quota_spenders() -> None:
     assert sched.quota_applies(_rule(kind="fetch")) is False
     assert sched.quota_applies(_rule(kind="curate")) is False
     assert sched.quota_applies(_rule(kind="purge")) is False
+    # Preference calibration is local and free: it must never wait for quota.
+    assert sched.quota_applies(_rule(kind="calibrate")) is False
 
 
 def test_autorun_requires_both_switches() -> None:

@@ -1,0 +1,21 @@
+[Unit]
+Description=Radar favorite-driven ranking calibration (free, no LLM)
+After=network.target mysql.service
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=@APP_DIR@/backend
+Environment="PATH=@APP_DIR@/backend/.venv/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="PYTHONPATH=@APP_DIR@/backend"
+Environment="PYTHONUNBUFFERED=1"
+# Reads user_signals (收藏/浏览), fits the preference profile, writes
+# data/preference_profile.json, then refreshes articles.personal_score.
+# No LLM / no network, so it is safe to run at any time (no quota gate).
+ExecStart=@VENV_PYTHON@ scripts/calibrate_rank.py --apply
+TimeoutStartSec=600
+StandardOutput=append:/var/log/radar-calibrate.log
+StandardError=append:/var/log/radar-calibrate.log
+
+[Install]
+WantedBy=multi-user.target

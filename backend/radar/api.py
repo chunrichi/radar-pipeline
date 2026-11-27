@@ -8,6 +8,8 @@ End-to-end surface for the v3 stack:
   GET  /api/stats                         - source × category counts
   GET  /api/analytics?days=30             - every figure on the 统计 page
   GET  /api/pipeline/board                - per-item stages + queues (read-only)
+  GET  /api/profile                       - learned favorite profile (every 3 days)
+  POST /api/calibrate?force=0&dry_run=0   - recalibrate now (free, no LLM)
   GET  /api/spend                         - cumulative LLM cost
   GET  /api/quota
   POST /api/quota/clear
@@ -74,7 +76,7 @@ from sse_starlette.sse import EventSourceResponse
 from .db import sqlite_session, mysql_session
 from . import clock
 from .models import Task, Attempt, AttemptItem
-from . import fetchers, attention, clusterer, curation, enrich, schema
+from . import fetchers, attention, clusterer, curation, enrich, schema, personalize
 from . import retry
 from . import analytics
 from . import pipeline_board
@@ -450,7 +452,8 @@ def workflows_put(state: dict):
         for k in ("id", "kind", "source", "interval_min"):
             if k not in r:
                 raise HTTPException(400, f"rule missing required field: {k}")
-        if r["kind"] not in ("fetch", "classify", "curate", "purge", "enrich"):
+        if r["kind"] not in ("fetch", "classify", "curate", "purge",
+                             "enrich", "calibrate"):
             raise HTTPException(400, f"rule {r['id']} has invalid kind: {r['kind']}")
     sched.save_rules(state)
     return {"saved": True, "rules": len(state["rules"])}
@@ -723,6 +726,31 @@ def trigger_attention(source: Optional[str] = None,
     return attention.run_attention_pass(limit=limit, source=source)
 
 
+@app.get("/api/profile")
+def profile_get():
+    """The learned favorite profile (weights, category affinities, audit trail).
+
+    Read-only. With no profile yet this explains why (needs MIN_STARS) instead
+    of returning 404: "not enough favorites" is a state, not a missing route.
+    """
+    return personalize.profile_summary()
+
+
+@app.post("/api/calibrate")
+def calibrate_now(force: int = 0, dry_run: int = 0):
+    """Recalibrate the preference profile now (free: no LLM, no network).
+
+    The 3-day systemd timer calls the same code path. force=1 ignores the
+    "no new favorites" / 66-hour guards; dry_run=1 returns the candidate
+    report without writing the profile or personal_score.
+    """
+    try:
+        return personalize.calibrate(apply=not bool(dry_run),
+                                     force=bool(force))
+    except personalize.CalibrationBusy:
+        raise HTTPException(409, "另一次偏好校准正在进行，请稍后重试。")
+
+
 @app.post("/api/cluster")
 def trigger_cluster(min_members: int = 1,
                     source: Optional[str] = None,
@@ -836,6 +864,8 @@ def _article_columns(s, *, include_content: bool) -> tuple[str, set[str]]:
                  "user_signal_score", "rank_score"]
     if "topic_heat" in cols:
         base.append("topic_heat")
+    if "personal_score" in cols:
+        base.append("personal_score")
     if "summary_zh" in cols:
         base.append("summary_zh")
     if "category_options" in cols:
@@ -899,6 +929,7 @@ def _rank_order(sort: str, cols: set[str]) -> str:
     """Deterministic, NULL-last ordering for a score column."""
     metric = {
         "rank_score": "rank_score",
+        "personal": "personal_score",
         "rec": "recommendation",
         "attention": "attention_score",
         "novelty": "novelty_signal",
@@ -1059,7 +1090,8 @@ def articles_feed(
 ):
     """Curated feeds:
 
-      for-you    — ranked by rank_score (then rec/attention/date)
+      for-you    — personal_score after a 3-day favorite calibration,
+                   rank_score before one exists (then rec/attention/date)
       trending   — recent + high attention (popular now)
       fresh      — most recent published, with attention > 0.3 once attention
                    has run at all
@@ -1080,7 +1112,15 @@ def articles_feed(
             base_where.append("category = :cat"); params["cat"] = category
 
         if feed == "for-you":
-            order = _rank_order("rank_score", cols)
+            # 推荐 is where the learned preference belongs. COALESCE covers the
+            # window between a classify batch and its rank followup: a brand-new
+            # row without personal_score is ordered by its generic score, not
+            # pushed to the bottom. Other feeds stay generic on purpose.
+            if "personal_score" in cols and personalize.profile_active():
+                order = ("COALESCE(personal_score, rank_score) IS NULL ASC, "
+                         "COALESCE(personal_score, rank_score) DESC, " + _TIEBREAK)
+            else:
+                order = _rank_order("rank_score", cols)
             if "rank_score" not in cols:
                 order = ("(COALESCE(attention_score,0)*0.4 + COALESCE(novelty_signal,0)*0.3 "
                          f"+ COALESCE(user_signal_score,0)*0.3) DESC, {_TIEBREAK}")

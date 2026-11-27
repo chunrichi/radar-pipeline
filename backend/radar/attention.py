@@ -36,7 +36,7 @@ from typing import Iterable
 
 from sqlalchemy import text
 
-from . import clock, lexical
+from . import clock, lexical, personalize
 from .db import mysql_session, run_with_retry
 from .schema import eligible as _eligible
 
@@ -200,63 +200,109 @@ def _decay(hours_old: float, half_life_hours: float = SIGNAL_HALF_LIFE_HOURS) ->
     return 0.5 ** (hours_old / half_life_hours)
 
 
+def _roll_signals(events: list[tuple[str, float | None, datetime]],
+                  decision: tuple[str, datetime] | None,
+                  now: datetime) -> float:
+    """One article's behavior score: non-decision events + newest decision.
+
+    A star is a *decision*, not an accumulating event. The old formula summed
+    every star ever recorded, so un-starring (which writes `skip`) added -0.20
+    next to the old +0.50 and the row stayed dominated by a favorite the reader
+    had already changed their mind about. Here the newest star/skip wins and
+    all older decisions are ignored; view/dwell keep their usual decay.
+    """
+    score = 0.0
+    for ev, val, ts in events:
+        if ev in ("star", "skip"):
+            continue
+        weight = SIGNAL_WEIGHTS.get(ev, 0.0)
+        if weight == 0.0:
+            continue
+        hours_old = max(0.0, (now - ts).total_seconds() / 3600.0)
+        if ev == "dwell" and val:
+            # log10(seconds+1) — 1s=0.3, 10s=1.04, 60s=1.78, 600s=2.78
+            magnitude = math.log10(float(val) + 1.0)
+        else:
+            magnitude = 1.0
+        score += weight * magnitude * _decay(hours_old)
+
+    if decision is not None:
+        ev, ts = decision
+        weight = SIGNAL_WEIGHTS.get(ev, 0.0)
+        if weight:
+            hours_old = max(0.0, (now - ts).total_seconds() / 3600.0)
+            score += weight * _decay(hours_old)
+
+    # Squash via sigmoid-ish to 0..1
+    return round(1.0 / (1.0 + math.exp(-3.0 * score)), 3)
+
+
+def _newest_decisions(article_ids: list[int]) -> dict[int, tuple[str, datetime]]:
+    """Newest star/skip row per article, regardless of the 7-day window.
+
+    The decision can be older than the window while a fresh view is inside it
+    (star in September, re-read in November); looking only at recent rows would
+    resurrect the stale star. `MAX(id)` is the true write order — `ts` has
+    millisecond resolution and two taps in one second must not tie.
+    """
+    if not article_ids:
+        return {}
+    from sqlalchemy import bindparam
+    stmt = text("""
+        SELECT s.article_id, s.event, s.ts
+        FROM user_signals s
+        JOIN (SELECT article_id, MAX(id) AS mid FROM user_signals
+              WHERE event IN ('star','skip') GROUP BY article_id) x
+          ON x.mid = s.id
+        WHERE s.article_id IN :ids
+    """).bindparams(bindparam("ids", expanding=True))
+    with mysql_session() as s:
+        rows = s.execute(stmt, {"ids": article_ids}).fetchall()
+    return {int(r.article_id): (r.event, r.ts) for r in rows}
+
+
 def aggregate_user_signals(article_ids: Iterable[int] | None = None,
                            since_hours: int = 24 * 7) -> int:
     """Roll up user_signals into ``articles.user_signal_score``.
 
     If article_ids is None, it scores every article with a signal in the
-    window but no score yet (cheap incremental run).
+    window (cheap incremental run). The newest star/skip decision is looked up
+    outside that window so an un-star is never outweighed by an older star.
     """
     with mysql_session() as s:
         cols = _has_columns(s)
         if "user_signal_score" not in cols:
             return 0
         since = clock.now_naive() - timedelta(hours=since_hours)
-        where_extra = ""
-        params: dict = {"since": since}
         if article_ids is not None:
             ids = list(article_ids)
             if not ids:
                 return 0
-            where_extra = " AND article_id IN :ids"
             from sqlalchemy import bindparam
             stmt = text("""
                 SELECT article_id, event, value, ts FROM user_signals
                 WHERE ts >= :since AND article_id IN :ids
             """).bindparams(bindparam("ids", expanding=True))
-            params["ids"] = ids
-            rows = s.execute(stmt, params).fetchall()
+            rows = s.execute(stmt, {"since": since, "ids": ids}).fetchall()
         else:
             rows = s.execute(text("""
                 SELECT article_id, event, value, ts FROM user_signals
                 WHERE ts >= :since
-            """), params).fetchall()
+            """), {"since": since}).fetchall()
 
     by_art: dict[int, list[tuple[str, float | None, datetime]]] = {}
     for r in rows:
         by_art.setdefault(int(r.article_id), []).append(
             (r.event, r.value, r.ts)
         )
+    if not by_art:
+        return 0
 
     now = clock.now_naive()
-    updated = 0
+    decisions = _newest_decisions(list(by_art))
     updates: list[dict] = []
     for aid, events in by_art.items():
-        score = 0.0
-        for ev, val, ts in events:
-            weight = SIGNAL_WEIGHTS.get(ev, 0.0)
-            if weight == 0.0:
-                continue
-            hours_old = max(0.0, (now - ts).total_seconds() / 3600.0)
-            decay = _decay(hours_old)
-            if ev == "dwell" and val:
-                # log10(seconds+1) — 1s=0.3, 10s=1.04, 60s=1.78, 600s=2.78
-                magnitude = math.log10(float(val) + 1.0)
-            else:
-                magnitude = 1.0
-            score += weight * magnitude * decay
-        # Squash via sigmoid-ish to 0..1
-        updates.append({"s": round(1.0 / (1.0 + math.exp(-3.0 * score)), 3),
+        updates.append({"s": _roll_signals(events, decisions.get(aid), now),
                         "id": aid})
     if updates:
         with mysql_session() as s:
@@ -264,8 +310,7 @@ def aggregate_user_signals(article_ids: Iterable[int] | None = None,
                 lambda: s.execute(
                     text("UPDATE articles SET user_signal_score=:s WHERE id=:id"),
                     updates))
-        updated = len(updates)
-    return updated
+    return len(updates)
 
 
 # ----- Rank-score composition -----
@@ -307,6 +352,11 @@ def recompute_rank_scores(source: str | None = None, limit: int = 500,
         available = [c for c in RANK_WEIGHTS if c in cols]
         if not available:
             return 0
+        # personal_score is written by this same pass so a row that arrives
+        # between two 3-day calibrations is already ordered by the profile.
+        has_personal = "personal_score" in cols
+        profile = personalize.load_profile() if has_personal else None
+        extra = [c for c in ("category", "source", "personal_score") if c in cols]
         where = [_eligible(), "category IS NOT NULL AND category <> ''"]
         params: dict = {"lim": limit}
         if source:
@@ -318,7 +368,7 @@ def recompute_rank_scores(source: str | None = None, limit: int = 500,
         order = ("pub_date DESC, id DESC" if force
                  else "(rank_score IS NULL) DESC, pub_date DESC, id DESC")
         rows = s.execute(text(f"""
-            SELECT id, rank_score, {', '.join(available)} FROM articles
+            SELECT id, rank_score, {', '.join(available + extra)} FROM articles
             WHERE {' AND '.join(where)}
             ORDER BY {order} LIMIT :lim OFFSET :off
         """), {**params, "off": offset}).fetchall()
@@ -330,20 +380,34 @@ def recompute_rank_scores(source: str | None = None, limit: int = 500,
         total_w = sum(w for _col, w in present)
         if total_w <= 0:
             # Every input is gone; a leftover number would be a lie, so clear it.
-            if r.rank_score is not None:
-                updates.append({"s": None, "id": r.id})
+            stale_personal = (getattr(r, "personal_score", None)
+                              if has_personal else None)
+            if r.rank_score is not None or stale_personal is not None:
+                updates.append(_update_row(r.id, None, has_personal, None))
             continue
         score = sum(w * float(getattr(r, col)) for col, w in present) / total_w
-        updates.append({"s": round(score, 3), "id": r.id})
+        personal = (personalize.score_article(r._mapping, profile)
+                    if has_personal else None)
+        updates.append(_update_row(r.id, round(score, 3), has_personal, personal))
     if updates:
         # One executemany instead of one transaction per row: this pass runs
         # after every classify batch, so the round trips add up.
+        sets = "rank_score=:s" + (", personal_score=:p" if has_personal else "")
         with mysql_session() as s:
             run_with_retry(
                 lambda: s.execute(
-                    text("UPDATE articles SET rank_score=:s WHERE id=:id"),
+                    text(f"UPDATE articles SET {sets} WHERE id=:id"),
                     updates))
     return len(updates)
+
+
+def _update_row(article_id: int, rank: float | None,
+                has_personal: bool, personal: float | None) -> dict:
+    """Shape one executemany row without sending an unconsumed :p binding."""
+    row = {"id": article_id, "s": rank}
+    if has_personal:
+        row["p"] = personal
+    return row
 
 
 # ----- Entry points used by the followup / API / backfill -----

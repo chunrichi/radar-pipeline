@@ -54,6 +54,7 @@ TABLES: dict[str, str] = {
             novelty_signal  DECIMAL(4,3) NULL,
             user_signal_score DECIMAL(4,3) NULL,
             rank_score      DECIMAL(6,3) NULL,
+            personal_score  DECIMAL(4,3) NULL COMMENT 'personalized rank score 0-1',
             deleted_at      DATETIME(3) NULL COMMENT 'soft delete marker; NULL = live',
             delete_reason   VARCHAR(32) NULL COMMENT 'placeholder|llm_failed|body_failed|no_text|manual',
             delete_note     VARCHAR(255) NULL,
@@ -69,6 +70,7 @@ TABLES: dict[str, str] = {
             UNIQUE KEY uk_source_link (source, link(255)),
             KEY idx_source_pub (source, pub_date),
             KEY idx_articles_rank (rank_score),
+            KEY idx_articles_personal (personal_score),
             KEY idx_articles_cluster (cluster_hint, cluster_rank),
             KEY idx_articles_unclassified_pub (pub_date, category),
             KEY idx_articles_deleted (deleted_at)

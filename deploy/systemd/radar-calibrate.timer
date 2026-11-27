@@ -1,0 +1,14 @@
+[Unit]
+Description=Run radar preference calibration every 3 days
+
+# 每 3 天校准一次：收藏 -> 类别偏好 + 六维权重 -> personal_score。
+# 用 OnUnitActiveSec 而不是 OnCalendar，避免月末 31 号 -> 1 号只隔一天；
+# 真正的最小间隔还有代码里的 66 小时闸门兜底（重启后不会重复校准）。
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=3d
+AccuracySec=10min
+Unit=radar-calibrate.service
+
+[Install]
+WantedBy=timers.target

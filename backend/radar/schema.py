@@ -50,6 +50,9 @@ CURATION_INDEXES: list[tuple[str, str]] = [
 # opened. Added here as well as in a script so a fresh deploy self-heals.
 SCORE_COLUMNS: list[tuple[str, str]] = [
     ("topic_heat", "DECIMAL(4,3) DEFAULT NULL COMMENT 'lexical topic heat 0-1 (热门度)'"),
+    # 个人偏好分：六维加权 + 类别偏好；由 attention.recompute_rank_scores
+    # 随 rank_score 一起维护，画像由 personalize.py 每 3 天校准一次。
+    ("personal_score", "DECIMAL(4,3) DEFAULT NULL COMMENT 'personalized rank score 0-1 (个人偏好)'"),
 ]
 
 # Classification provenance. Without these, "was this row scored on its real
