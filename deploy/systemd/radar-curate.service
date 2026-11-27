@@ -7,7 +7,7 @@ Type=oneshot
 User=root
 WorkingDirectory=@APP_DIR@/backend
 Environment="PATH=@APP_DIR@/backend/.venv/bin:/usr/local/bin:/usr/bin:/bin"
-Environment="PYTHONPATH=@APP_DIR@/backend"
+Environment="PYTHONPATH=@APP_DIR@/backend:@APP_DIR@/backend/_vendor"
 # Live logs: a oneshot service's stdout is block-buffered when redirected, so
 # without this nothing appears in the log file until the run exits.
 Environment="PYTHONUNBUFFERED=1"

@@ -38,7 +38,8 @@ from radar import personalize as P
 
 def _label(aid: int, category: str, starred: bool, *, skipped: bool = False,
            scores: dict | None = None, weight: float = 1.0,
-           decided: datetime | None = None) -> P.Label:
+           decided: datetime | None = None,
+           source: str = "SAP-RSS") -> P.Label:
     base = {
         "attention_score": 0.5,
         "novelty_signal": 0.5,
@@ -48,7 +49,7 @@ def _label(aid: int, category: str, starred: bool, *, skipped: bool = False,
         "development_value": 0.5,
     }
     base.update(scores or {})
-    return P.Label(aid, category, "SAP-RSS", base, starred, skipped,
+    return P.Label(aid, category, source, base, starred, skipped,
                    decided, decided, weight)
 
 
@@ -155,6 +156,68 @@ def test_score_article_composition_and_centering() -> None:
     assert P.score_article(a, {"applied": False}) is None
     high = {"category": "A", "attention_score": 1.0, "recommendation": 1.0}
     assert P.score_article(high, profile) == 1.0
+
+
+def test_source_family_penalty_only_and_thin_source_neutral() -> None:
+    labels = []
+    for i in range(100):
+        labels.append(_label(i, "SAP-AI", i < 50, source="SAP-RSS"))
+    for i in range(100, 200):
+        labels.append(_label(i, "Tutorial", i == 100, source="Vibe-Coding-Daily"))
+    for i in range(200, 205):
+        labels.append(_label(i, "Tutorial", False, source="Technology"))
+    aff, detail = P._source_affinity(labels)
+    assert aff["sap"] > 0 and aff["vibe"] < 0
+    # Five weighted rows is not evidence; the family stays out of the model.
+    assert "technology" not in aff, detail
+    assert P.source_family("Vibe-Coding") == P.source_family("Vibe-Coding-Daily")
+    assert P.source_family("SAP-AI") == "sap" and P.source_family("Blog") == "sap"
+
+    model = {
+        "weights": {"attention_score": 1.0},
+        "affinity": {},
+        "mean_affinity": 0.0,
+        "boost_lambda": 0.0,
+        "source_affinity": {"sap": 0.5, "vibe": -1.0},
+        "source_boost_lambda": 0.08,
+    }
+    profile = {"applied": True, "model": model}
+    sap = {"category": "SAP-AI", "source": "SAP-RSS", "attention_score": 0.8}
+    vibe = {"category": "Tutorial", "source": "Vibe-Coding", "attention_score": 0.8}
+    other = {"category": "Tutorial", "source": "Blog", "attention_score": 0.8}
+    assert P.score_article(sap, profile) == 0.8       # positive affinity is clipped
+    assert P.score_article(vibe, profile) == 0.72     # -1.0 * 0.08
+    assert P.score_article(other, profile) == 0.8
+
+
+def test_profile_summary_reports_affinity_evidence() -> None:
+    with _profile_dir():
+        profile = {
+            "applied": True,
+            "generated_at": "2026-11-28T03:00:00+08:00",
+            "model": {
+                "weights": dict(P.PRIOR_WEIGHTS),
+                "affinity": {"SAP-AI": 0.4, "News-Update": -0.6},
+                "affinity_detail": {"base_rate": 0.2, "categories": {
+                    "SAP-AI": {"seen": 100, "stars": 32, "rate": 0.32, "affinity": 0.4},
+                    "News-Update": {"seen": 32, "stars": 1, "rate": 0.03, "affinity": -0.6},
+                }},
+                "source_affinity": {"sap": 0.1, "vibe": -0.9},
+                "source_affinity_detail": {"base_rate": 0.2, "families": {
+                    "sap": {"seen": 435, "stars": 95, "rate": 0.218, "affinity": 0.1},
+                    "vibe": {"seen": 64, "stars": 1, "rate": 0.016, "affinity": -0.9},
+                }},
+                "mean_affinity": -0.2,
+            },
+        }
+        P.save_profile(profile)
+        summary = P.profile_summary()
+        assert summary["active"] is True
+        top = summary["affinity_ranked"][0]
+        assert top["category"] == "SAP-AI" and top["seen"] == 100 and top["stars"] == 32
+        src = summary["source_affinity_ranked"]
+        assert src[0]["family"] == "sap" and src[0]["seen"] == 435
+        assert src[1]["label"] == "dev.to"
 
 
 def test_cross_validation_separates_learned_from_baseline() -> None:

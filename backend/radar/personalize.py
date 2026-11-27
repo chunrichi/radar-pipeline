@@ -104,6 +104,14 @@ DECAY_HALF_LIFE_DAYS = 90.0 # how fast old favorites lose their vote
 SMOOTH_M = 10.0             # pseudo-observations for a category's star rate
 AFFINITY_SCALE = 1.5        # raw log-odds that saturate the affinity at +/-1
 BOOST_LAMBDA = 0.08         # maximum category nudge on a 0-1 score
+# Source family is the second topical axis. Category alone cannot tell a SAP
+# Tutorial from a dev.to Tutorial; the reader opens both but stars SAP 22% of
+# the time and dev.to 1.6% (435 vs 64 opened rows). Only a *penalty* is applied
+# (min(0, affinity)): a source the reader already opens a lot does not need an
+# extra boost, while one they rarely star should stop flooding the top of 推荐.
+SOURCE_BOOST_LAMBDA = 0.08
+SOURCE_SMOOTH_M = 20.0
+SOURCE_MIN_LABELS = 20      # below this a source family stays neutral
 TILT_KAPPA = 1.2            # how hard AUC tilts the weights (x sample factor)
 CV_FOLDS = 5
 CV_SEED = 20261128
@@ -124,6 +132,22 @@ class CalibrationBusy(RuntimeError):
 
 def _clamp(x: float, lo: float, hi: float) -> float:
     return lo if x < lo else min(x, hi)
+
+
+def source_family(source: str) -> str:
+    """Coarse family for a source name: naming drift must not split the vote.
+
+    `Vibe-Coding` and `Vibe-Coding-Daily` are the same dev.to pipeline, and
+    `SAP-RSS` / `SAP-AI` / `Blog` / `Technology` are all SAP Community
+    sections. With one reader, per-family evidence is what is stable; a new
+    source name alone should not look like a new taste.
+    """
+    s = (source or "").strip().lower()
+    if s.startswith("vibe"):
+        return "vibe"
+    if s.startswith("sap") or s in ("blog", "technology"):
+        return "sap"
+    return s or "other"
 
 
 def _logit(p: float) -> float:
@@ -205,6 +229,43 @@ def _category_affinity(labels: Iterable[Label]) -> tuple[dict[str, float], dict[
             "affinity": aff[cat],
         }
     return aff, {"base_rate": round(base, 4), "categories": detail}
+
+
+def _source_affinity(labels: Iterable[Label]) -> tuple[dict[str, float], dict[str, Any]]:
+    """Smoothed log-odds of starring per source *family*, penalty-only at use.
+
+    Uses the same shrinkage as categories but a higher pseudo-count (20): a
+    source family is a much broader bucket than a category, so one good week
+    must not flip it. Families with fewer than SOURCE_MIN_LABELS weighted rows
+    stay neutral — a brand-new source has no evidence either way.
+    """
+    seen: dict[str, float] = defaultdict(float)
+    starred: dict[str, float] = defaultdict(float)
+    for lab in labels:
+        fam = source_family(lab.source)
+        seen[fam] += lab.weight
+        if lab.starred:
+            starred[fam] += lab.weight
+    total_seen = sum(seen.values())
+    total_star = sum(starred.values())
+    if total_seen <= 0 or total_star <= 0:
+        return {}, {"base_rate": 0.0, "families": {}}
+    base = total_star / total_seen
+    aff: dict[str, float] = {}
+    detail: dict[str, dict[str, float]] = {}
+    for fam, n in seen.items():
+        if n < SOURCE_MIN_LABELS:
+            continue
+        p = (starred[fam] + SOURCE_SMOOTH_M * base) / (n + SOURCE_SMOOTH_M)
+        raw = _logit(p) - _logit(base)
+        aff[fam] = round(_clamp(raw / AFFINITY_SCALE, -1.0, 1.0), 4)
+        detail[fam] = {
+            "seen": round(n, 2),
+            "stars": round(starred[fam], 2),
+            "rate": round(starred[fam] / n, 4) if n else 0.0,
+            "affinity": aff[fam],
+        }
+    return aff, {"base_rate": round(base, 4), "families": detail}
 
 
 def _mean_affinity(affinity: dict[str, float],
@@ -396,13 +457,18 @@ def _fit_model(labels: list[Label]) -> dict[str, Any]:
     _renormalize(weights)
 
     affinity, aff_detail = _category_affinity(labels)
+    src_aff, src_detail = _source_affinity(labels)
     return {
         "weights": weights,
         "affinity": affinity,
         "affinity_detail": aff_detail,
+        "source_affinity": src_aff,
+        "source_affinity_detail": src_detail,
         "feature_auc": aucs,
         "prior_weights": dict(PRIOR_WEIGHTS),
         "boost_lambda": BOOST_LAMBDA,
+        "source_boost_lambda": SOURCE_BOOST_LAMBDA,
+        "source_min_labels": SOURCE_MIN_LABELS,
         "affinity_scale": AFFINITY_SCALE,
         "smooth_m": SMOOTH_M,
     }
@@ -438,7 +504,11 @@ def _score_label(lab: Label, model: dict[str, Any],
     if mean_affinity is None:
         mean_affinity = model.get("mean_affinity", 0.0)
     aff = model["affinity"].get(lab.category, 0.0) - mean_affinity
-    return _clamp(base + float(model.get("boost_lambda", BOOST_LAMBDA)) * aff, 0.0, 1.0)
+    src = min(0.0, float(model.get("source_affinity", {})
+                        .get(source_family(lab.source), 0.0)))
+    boost = (float(model.get("boost_lambda", BOOST_LAMBDA)) * aff
+             + float(model.get("source_boost_lambda", SOURCE_BOOST_LAMBDA)) * src)
+    return _clamp(base + boost, 0.0, 1.0)
 
 
 def _auc_of(model: dict[str, Any], labels: list[Label],
@@ -451,7 +521,7 @@ def _auc_of(model: dict[str, Any], labels: list[Label],
         # "no boost" number still contains lambda * affinity and the report
         # cannot tell whether the category signal earned its place.
         mean_aff = 0.0
-        eval_model = {**model, "boost_lambda": 0.0}
+        eval_model = {**model, "boost_lambda": 0.0, "source_boost_lambda": 0.0}
     pos: list[tuple[float, float]] = []
     neg: list[tuple[float, float]] = []
     for lab in labels:
@@ -527,15 +597,17 @@ def _smooth_toward_previous(model: dict[str, Any],
     _renormalize(smoothed)
     model["weights"] = smoothed
 
-    prev_aff = prev_model.get("affinity") or {}
-    if prev_aff:
+    for key in ("affinity", "source_affinity"):
+        prev_aff = prev_model.get(key) or {}
+        if not prev_aff:
+            continue
         new_aff: dict[str, float] = {}
-        for cat, val in model["affinity"].items():
+        for cat, val in (model.get(key) or {}).items():
             if cat in prev_aff:
                 val = _clamp(val, float(prev_aff[cat]) - MAX_AFFINITY_STEP,
                              float(prev_aff[cat]) + MAX_AFFINITY_STEP)
             new_aff[cat] = round(val, 4)
-        model["affinity"] = new_aff
+        model[key] = new_aff
     return model
 
 
@@ -615,7 +687,11 @@ def score_article(row: Any, profile: dict[str, Any] | None = None) -> float | No
     cat = _row_get(row, "category") or ""
     aff = float(model.get("affinity", {}).get(cat, 0.0)) - \
         float(model.get("mean_affinity", 0.0))
-    score = base + float(model.get("boost_lambda", BOOST_LAMBDA)) * aff
+    src = min(0.0, float(model.get("source_affinity", {})
+                        .get(source_family(_row_get(row, "source") or ""), 0.0)))
+    score = (base
+             + float(model.get("boost_lambda", BOOST_LAMBDA)) * aff
+             + float(model.get("source_boost_lambda", SOURCE_BOOST_LAMBDA)) * src)
     return round(_clamp(score, 0.0, 1.0), 3)
 
 
@@ -885,13 +961,23 @@ def profile_summary() -> dict[str, Any]:
     out = {**p, **base}
     model = p.get("model") or {}
     aff = model.get("affinity") or {}
+    cat_detail = (model.get("affinity_detail") or {}).get("categories") or {}
     ordered = sorted(aff.items(), key=lambda kv: kv[1], reverse=True)
     out["affinity_ranked"] = [
         {"category": c, "affinity": v,
-         "seen": (model.get("affinity_detail", {}).get(c) or {}).get("seen"),
-         "stars": (model.get("affinity_detail", {}).get(c) or {}).get("stars"),
-         "rate": (model.get("affinity_detail", {}).get(c) or {}).get("rate")}
+         "seen": (cat_detail.get(c) or {}).get("seen"),
+         "stars": (cat_detail.get(c) or {}).get("stars"),
+         "rate": (cat_detail.get(c) or {}).get("rate")}
         for c, v in ordered
+    ]
+    src_aff = model.get("source_affinity") or {}
+    src_detail = (model.get("source_affinity_detail") or {}).get("families") or {}
+    out["source_affinity_ranked"] = [
+        {"family": fam, "label": _cn_family(fam), "affinity": v,
+         "seen": (src_detail.get(fam) or {}).get("seen"),
+         "stars": (src_detail.get(fam) or {}).get("stars"),
+         "rate": (src_detail.get(fam) or {}).get("rate")}
+        for fam, v in sorted(src_aff.items(), key=lambda kv: kv[1], reverse=True)
     ]
     out["weight_deltas"] = {
         feat: round(float((model.get("weights") or {}).get(feat, 0.0))
@@ -899,6 +985,10 @@ def profile_summary() -> dict[str, Any]:
         for feat in FEATURES
     }
     return out
+
+
+def _cn_family(family: str) -> str:
+    return {"sap": "SAP Community", "vibe": "dev.to"}.get(family, family)
 
 
 def _cn_name(feature: str) -> str:
@@ -939,6 +1029,11 @@ def format_report(result: dict[str, Any]) -> str:
             lines.append("更偏好的类别：" + " · ".join(top))
         if bottom:
             lines.append("更不偏好的类别：" + " · ".join(bottom))
+        src_aff = model.get("source_affinity") or {}
+        if src_aff:
+            lines.append("来源偏好（只降不升）：" + " · ".join(
+                f"{_cn_family(f)} {v:+.2f}"
+                for f, v in sorted(src_aff.items(), key=lambda kv: -kv[1])))
     metrics = result.get("metrics") or {}
     if metrics.get("cv_auc") is not None:
         lines.append(

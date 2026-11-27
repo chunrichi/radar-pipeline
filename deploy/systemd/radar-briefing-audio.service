@@ -9,7 +9,7 @@ Type=oneshot
 User=root
 WorkingDirectory=@APP_DIR@/backend
 Environment="PATH=@APP_DIR@/backend/.venv/bin:/usr/local/bin:/usr/bin:/bin"
-Environment="PYTHONPATH=@APP_DIR@/backend"
+Environment="PYTHONPATH=@APP_DIR@/backend:@APP_DIR@/backend/_vendor"
 Environment="PYTHONUNBUFFERED=1"
 ExecStart=@VENV_PYTHON@ scripts/build_briefing_audio.py --limit 12
 TimeoutStartSec=300

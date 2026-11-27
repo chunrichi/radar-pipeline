@@ -6,10 +6,10 @@ After=network.target
 Type=simple
 User=root
 WorkingDirectory=@APP_DIR@/backend
-# `PYTHONPATH` covers the radar package; the app also picks up a bundled
-# `_vendor` dir automatically when one sits next to it.
+# `PYTHONPATH` covers the radar package and the bundled `_vendor` dir the
+# deploy host relies on; without it the shared venv has no sqlalchemy/pymysql.
 Environment="PATH=@APP_DIR@/backend/.venv/bin:/usr/local/bin:/usr/bin:/bin"
-Environment="PYTHONPATH=@APP_DIR@/backend"
+Environment="PYTHONPATH=@APP_DIR@/backend:@APP_DIR@/backend/_vendor"
 ExecStart=@VENV_PYTHON@ -m radar --host 0.0.0.0 --port 9090
 Restart=always
 RestartSec=5
