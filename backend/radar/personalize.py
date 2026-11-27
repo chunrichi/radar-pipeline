@@ -120,8 +120,15 @@ CV_MARGIN = 0.005           # candidate may not trail the baseline by more
 MIN_INTERVAL_HOURS = 66.0   # never recalibrate more often than ~3 days
 HISTORY_LIMIT = 30
 
-PROFILE_PATH: Path = settings.sqlite_path.parent / "preference_profile.json"
-LOCK_PATH: Path = settings.sqlite_path.parent / "calibrate.lock"
+# The state lives next to the SQLite task DB. Resolve a relative SQLITE_PATH
+# against the backend root, not the process cwd: the API, the 3-day timer and a
+# manual CLI run must all read and write the same profile file.
+_BACKEND_ROOT = Path(__file__).resolve().parent.parent
+_sqlite_path = settings.sqlite_path
+if not _sqlite_path.is_absolute():
+    _sqlite_path = _BACKEND_ROOT / _sqlite_path
+PROFILE_PATH: Path = _sqlite_path.parent / "preference_profile.json"
+LOCK_PATH: Path = _sqlite_path.parent / "calibrate.lock"
 
 
 class CalibrationBusy(RuntimeError):
