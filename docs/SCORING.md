@@ -233,7 +233,8 @@
 * **只惩罚、不奖励**：min(0, affinity)。已经常读的来源不需要再抬高；
   明确很少收藏的来源降 0.08 上限。这样不会把 1.1 万篇非 SAP 内容一刀切掉，
   只是不让它们继续占满推荐页顶部。
-* 首轮：SAP Community +0.10、dev.to −0.91。按 0.08 的系数，dev.to 约 −0.072。
+* 首轮：SAP Community +0.10、dev.to −0.81（按 90 天衰减后的加权样本）。
+  按 0.08 的系数，dev.to 约 −0.065。
 
 ### 4.5 守卫
 
@@ -369,7 +370,7 @@ systemctl disable --now radar-calibrate.timer
 * 定时器与规则节拍：`tests/test_scheduler_logic.py` 新增
   `radar-calibrate.timer → calibrate` 的承诺检查，4320 分钟 ≥ 3 天；
 * 后端全量测试：21 个测试文件全部退出码 0；
-* 线上干跑：2026-11-28 用真实收藏拟合，CV 0.668 > 基线 0.618，
-  收藏文章平均全库百分位 0.553 → 0.885；
-* 线上实跑：写入 20,993 条 personal_score（15s），Top 10 为 6 篇 SAP-AI、
-  2 篇 Tutorial、2 篇 SAP-Platform；
+* 线上干跑：2026-11-28 用真实收藏拟合，CV 0.662 > 基线 0.618；
+* 线上实跑：写入 20,993 条 personal_score（约 13s）；收藏文章平均全库百分位
+  0.550 → **0.814**，Top 50 中的收藏文章 0 → **13**；Top 10 为 6 篇 SAP-AI、
+  2 篇 Tutorial、2 篇 SAP-Platform；早报 6 SAP / 6 dev.to；
