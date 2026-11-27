@@ -1,0 +1,1017 @@
+/* ===========================================================
+   站务日志 / the station log — page rules for /data.
+
+   The page is a shift's paperwork: six entries, each a measured
+   rule, a hairline, and a plate whose numbers are printed on it.
+   All measurements are ink on paper; the signal red appears only
+   where a value is live (today) or abnormal (failed).
+
+   Shared tokens and the section/figure grammar live in base.css;
+   this file only lays out the log.
+   =========================================================== */
+
+/* ------- page head: the window selector ---------------------------- */
+
+.data-window {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.data-window-label {
+  font: 500 10px/1 var(--mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.data-window-group {
+  display: inline-flex;
+  flex: none;
+}
+.data-window-btn {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--rule-2);
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 10.5px/1 var(--mono);
+  letter-spacing: 0.06em;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 0.12s linear, color 0.12s linear,
+    border-color 0.12s linear;
+}
+.data-window-btn + .data-window-btn {
+  border-left: 0;
+}
+.data-window-btn:hover {
+  color: var(--ink);
+  border-color: var(--ink);
+}
+.data-window-btn[aria-pressed="true"] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--on-ink);
+}
+.data-window-btn:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid var(--signal);
+  outline-offset: 1px;
+}
+.data-window-busy {
+  min-width: 54px;
+  font: 500 9.5px/1.4 var(--mono);
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+}
+
+/* a failed refresh, stated without taking the page down */
+.data-band {
+  margin-top: 16px;
+  padding: 7px 11px;
+  border-top: 2px solid var(--signal);
+  border-bottom: 1px solid var(--rule);
+  background: var(--signal-wash);
+  font: 500 10.5px/1.6 var(--mono);
+  letter-spacing: 0.02em;
+  color: var(--signal-ink);
+}
+
+/* ------- the focus band --------------------------------------------- */
+
+.data-focus {
+  display: flex;
+  align-items: stretch;
+  margin-top: 28px;
+  padding: 14px 0 16px;
+  border-top: 1.5px solid var(--rule-2);
+  border-bottom: 1px solid var(--rule);
+}
+.data-focus-group {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+.data-focus-group + .data-focus-group {
+  margin-left: 48px;
+  padding-left: 48px;
+  border-left: 1px solid var(--rule-2);
+}
+.data-focus-kicker {
+  font: 500 10px/1.4 var(--mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.data-focus-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.data-focus-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.data-focus-value {
+  font: 700 30px/1.05 var(--display);
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.data-focus-value[data-alert] {
+  color: var(--signal-ink);
+}
+.data-focus-label {
+  font: 500 10.5px/1.4 var(--mono);
+  letter-spacing: 0.1em;
+  color: var(--ink-3);
+}
+
+/* ------- the log's entries ----------------------------------------- */
+
+.data-page .section {
+  margin-top: 46px;
+}
+.data-page .data-pair .section {
+  margin-top: 0;
+}
+.data-pair {
+  margin-top: 46px;
+  display: grid;
+  grid-template-columns: 5fr 7fr;
+  gap: 44px;
+  align-items: start;
+}
+.data-split {
+  display: grid;
+  grid-template-columns: 5fr 7fr;
+  gap: 44px;
+  align-items: start;
+}
+
+/* ------- the printed plate ----------------------------------------- */
+
+.data-fig {
+  margin: 24px 0 0;
+}
+.data-fig:first-child {
+  margin-top: 16px;
+}
+.data-fig-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--rule);
+}
+.data-fig-name {
+  font: 500 10px/1.4 var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+.data-fig-right {
+  font: 400 9.5px/1.4 var(--mono);
+  letter-spacing: 0.06em;
+  color: var(--ink-3);
+  text-align: right;
+  white-space: nowrap;
+}
+.data-fig-plot {
+  padding-top: 14px;
+}
+.data-missing {
+  margin-top: 16px;
+  padding: 14px 0;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+/* ------- facts and readout bands ----------------------------------- */
+
+.data-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 20px;
+  margin-top: 14px;
+  font: 400 10.5px/1.7 var(--mono);
+  letter-spacing: 0.02em;
+  color: var(--ink-3);
+}
+.data-facts b {
+  font-weight: 500;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.data-fact-alert b {
+  color: var(--signal-ink);
+}
+
+.data-readouts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0 24px;
+  margin-top: 20px;
+  border-top: 1.5px solid var(--rule-2);
+}
+.data-readout {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 0 11px;
+  border-bottom: 1px solid var(--rule);
+}
+.data-readout-label {
+  font: 500 9.5px/1.4 var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.data-readout-value {
+  font: 500 12.5px/1.4 var(--mono);
+  letter-spacing: 0.01em;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.data-readout-unit {
+  margin-left: 3px;
+  font-size: 9px;
+  font-weight: 400;
+  letter-spacing: 0.06em;
+  color: var(--ink-3);
+}
+
+.data-readout-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 22px;
+  margin-top: 20px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rule);
+  font: 400 10.5px/1.6 var(--mono);
+  letter-spacing: 0.02em;
+  color: var(--ink-3);
+}
+.data-readout-line b {
+  font-weight: 500;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.data-readout-line [data-alert],
+.data-readout-line [data-alert] b {
+  color: var(--signal-ink);
+}
+.data-secondary {
+  color: var(--ink-3);
+}
+.data-link {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+  white-space: nowrap;
+}
+.data-link:hover {
+  color: var(--signal-ink);
+}
+
+.data-clusters {
+  margin-top: 26px;
+  padding-top: 4px;
+  border-top: 1px solid var(--rule);
+}
+.data-clusters .data-facts {
+  margin-top: 10px;
+}
+.data-signals {
+  margin-top: 26px;
+  padding-top: 4px;
+  border-top: 1px solid var(--rule);
+}
+.data-signals .data-facts {
+  margin-top: 10px;
+}
+.data-signals .data-readout-line {
+  margin-top: 10px;
+  border-top: 0;
+  padding-top: 0;
+}
+
+/* ------- ranked bars ----------------------------------------------- */
+
+.data-bars {
+  display: flex;
+  flex-direction: column;
+}
+.data-bar {
+  display: grid;
+  grid-template-columns: minmax(96px, 1.15fr) minmax(56px, 1.5fr) 60px 54px;
+  grid-template-areas: "name track num share";
+  align-items: center;
+  column-gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--rule);
+}
+.data-bars[data-fail] .data-bar {
+  grid-template-columns: minmax(88px, 1.1fr) minmax(48px, 1.4fr) 58px 52px 46px;
+  grid-template-areas: "name track num fail share";
+}
+.data-bar-name {
+  grid-area: name;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.data-bar-label {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.data-bar-sub {
+  font: 400 9.5px/1.4 var(--mono);
+  letter-spacing: 0.02em;
+  color: var(--ink-3);
+}
+.data-bar-track {
+  grid-area: track;
+  position: relative;
+  height: 18px;
+  min-width: 0;
+}
+.data-bar-track::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 8px;
+  height: 1px;
+  background: var(--rule);
+}
+.data-bar-fill {
+  position: absolute;
+  left: 0;
+  top: 5px;
+  height: 8px;
+  min-width: 2px;
+  background: var(--ink);
+}
+.data-bar-fail {
+  position: absolute;
+  right: 0;
+  top: 0;
+  height: 8px;
+  min-width: 1px;
+  background: var(--signal);
+}
+.data-bar-num {
+  grid-area: num;
+  text-align: right;
+  font: 500 11px/1.4 var(--mono);
+  letter-spacing: 0.01em;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.data-bar-unit {
+  margin-left: 3px;
+  font-size: 9px;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+}
+.data-bar-failnum {
+  grid-area: fail;
+  text-align: right;
+  font: 400 10px/1.4 var(--mono);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.data-bar-failnum[data-alert] {
+  color: var(--signal-ink);
+}
+.data-bar-share {
+  grid-area: share;
+  text-align: right;
+  font: 400 10px/1.4 var(--mono);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+/* ------- columns: a day per column --------------------------------- */
+
+.data-cols-plot {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  border-bottom: 1px solid var(--rule-2);
+}
+.data-col {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+}
+.data-col-num {
+  margin-bottom: 2px;
+  font: 500 9px/1.2 var(--mono);
+  letter-spacing: 0.02em;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.data-col-num[data-today] {
+  color: var(--signal-ink);
+}
+.data-col-bar {
+  position: relative;
+  width: 100%;
+  max-width: 26px;
+  background: var(--ink);
+}
+.data-col[data-today="fill"] .data-col-bar {
+  background: var(--signal);
+}
+/* today is marked with the 2px now-rule, never a colour fill, when the
+   column also has to carry failure red inside it */
+.data-col[data-today="rule"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--signal);
+}
+.data-cols-axis {
+  display: flex;
+  gap: 2px;
+  padding-top: 6px;
+}
+.data-col-tick {
+  flex: 1 1 0;
+  min-width: 0;
+  font: 400 9px/1.3 var(--mono);
+  letter-spacing: 0.02em;
+  color: var(--ink-3);
+  white-space: nowrap;
+  text-align: center;
+}
+.data-col-tick:first-child {
+  text-align: left;
+}
+.data-col-tick:last-child {
+  text-align: right;
+}
+.data-col-tick[data-today] {
+  color: var(--signal-ink);
+}
+
+/* ------- bins: the shape of one score ------------------------------ */
+
+.data-bins {
+  display: flex;
+  flex-direction: column;
+}
+.data-bins-row {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr) 92px;
+  column-gap: 12px;
+  align-items: end;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--rule);
+}
+.data-bins-name {
+  align-self: center;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.data-bins-plot {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 80px;
+  padding-top: 16px;
+  border-bottom: 1px solid var(--rule-2);
+}
+.data-bin {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+}
+.data-bin-num {
+  font: 400 8.5px/1.2 var(--mono);
+  letter-spacing: 0.01em;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.data-bin-bar {
+  width: 100%;
+  height: var(--h, 0);
+  background: var(--ink);
+}
+.data-bins-stats {
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font: 400 9.5px/1.45 var(--mono);
+  letter-spacing: 0.02em;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.data-bins-stats b {
+  font-weight: 500;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.data-bins-missing {
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+.data-bins-axis {
+  border-bottom: 0;
+  padding-top: 1px;
+}
+.data-bins-axis .data-bins-plot {
+  height: auto;
+  padding-top: 4px;
+  border-bottom: 0;
+  align-items: baseline;
+}
+.data-bin-edge {
+  flex: 1 1 0;
+  min-width: 0;
+  text-align: center;
+  font: 400 8.5px/1.4 var(--mono);
+  letter-spacing: 0.02em;
+  color: var(--ink-3);
+}
+.data-bins-axis .data-bins-stats {
+  font-size: 9px;
+  letter-spacing: 0.06em;
+}
+
+/* ------- the ink matrix -------------------------------------------- */
+
+.data-scroll-hint {
+  display: none;
+  margin: 8px 0 0;
+  font: 400 9.5px/1.45 var(--mono);
+  letter-spacing: 0.06em;
+  color: var(--ink-3);
+}
+.data-matrix-scroll {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.data-matrix-scroll:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+.data-matrix {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font: 400 10px/1.3 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.data-matrix th {
+  padding: 5px 6px;
+  border-bottom: 1.5px solid var(--rule-2);
+  vertical-align: bottom;
+  text-align: right;
+  font-size: 9px;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.data-matrix thead th:first-child {
+  width: 100px;
+  text-align: left;
+  font-weight: 400;
+  letter-spacing: 0.06em;
+  color: var(--ink-3);
+}
+.data-matrix tbody th {
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--rule);
+  text-align: left;
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 1.35;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.data-matrix td {
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--rule);
+  text-align: right;
+  background: rgba(22, 22, 26, var(--density, 0));
+  color: var(--ink);
+}
+.data-matrix td[data-dense] {
+  color: var(--paper);
+}
+.data-matrix td[data-zero] {
+  background: transparent;
+  color: var(--ink-3);
+}
+.data-matrix .data-matrix-sum {
+  border-left: 1px solid var(--rule-2);
+  background: transparent;
+  color: var(--ink-2);
+}
+.data-matrix tfoot th,
+.data-matrix tfoot td {
+  padding: 6px;
+  border-top: 1.5px solid var(--rule-2);
+  border-bottom: 0;
+  text-align: right;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.data-matrix tfoot th {
+  text-align: left;
+}
+
+/* ------- the five-axis by-source table ----------------------------- */
+
+.data-table {
+  font-size: 12px;
+  table-layout: auto;
+}
+.data-source-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.data-source-name {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.data-source-count {
+  font: 400 9.5px/1.4 var(--mono);
+  letter-spacing: 0.02em;
+  color: var(--ink-3);
+}
+.data-table th {
+  padding: 6px 8px 6px 0;
+}
+.data-table td {
+  padding: 7px 8px 7px 0;
+}
+.data-table td.num {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.data-table td[data-empty] {
+  color: var(--ink-3);
+}
+.data-absent {
+  font-family: var(--ui);
+  font-size: 10px;
+  color: var(--ink-3);
+}
+
+/* ------- body-status strip ----------------------------------------- */
+
+.data-stack-wrap {
+  padding-top: 2px;
+}
+.data-stack {
+  display: flex;
+  width: 100%;
+  height: 14px;
+  border: 1px solid var(--rule-2);
+  overflow: hidden;
+}
+.data-stack-seg {
+  min-width: 2px;
+  height: 100%;
+}
+.data-stack-seg[data-tone="ok"] {
+  background: var(--ink);
+}
+.data-stack-seg[data-tone="gone"] {
+  background: rgba(22, 22, 26, 0.55);
+}
+.data-stack-seg[data-tone="nav"] {
+  background: rgba(22, 22, 26, 0.32);
+}
+.data-stack-seg[data-tone="untracked"] {
+  background: rgba(22, 22, 26, 0.14);
+}
+.data-stack-seg[data-tone="error"] {
+  background: var(--signal);
+}
+.data-stack-legend {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 26px;
+  margin-top: 14px;
+}
+.data-stack-row {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--rule);
+}
+.data-stack-swatch {
+  width: 9px;
+  height: 9px;
+  flex: none;
+  align-self: center;
+  border: 1px solid var(--rule-2);
+}
+.data-stack-swatch[data-tone="ok"] {
+  background: var(--ink);
+  border-color: var(--ink);
+}
+.data-stack-swatch[data-tone="gone"] {
+  background: rgba(22, 22, 26, 0.55);
+  border-color: rgba(22, 22, 26, 0.55);
+}
+.data-stack-swatch[data-tone="nav"] {
+  background: rgba(22, 22, 26, 0.32);
+  border-color: rgba(22, 22, 26, 0.32);
+}
+.data-stack-swatch[data-tone="untracked"] {
+  background: rgba(22, 22, 26, 0.14);
+}
+.data-stack-swatch[data-tone="error"] {
+  background: var(--signal);
+  border-color: var(--signal);
+}
+.data-stack-label {
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+.data-stack-num {
+  margin-left: auto;
+  font: 500 11px/1.4 var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.data-stack-num[data-alert] {
+  color: var(--signal-ink);
+}
+.data-stack-share {
+  font: 400 10px/1.4 var(--mono);
+  color: var(--ink-3);
+}
+
+/* ------- responsive ------------------------------------------------ */
+
+@media (max-width: 1080px) {
+  .data-page .section {
+    margin-top: 40px;
+  }
+  .data-pair {
+    margin-top: 40px;
+    gap: 36px;
+  }
+  .data-split {
+    gap: 36px;
+  }
+  .data-readouts {
+    gap: 0 20px;
+  }
+}
+
+@media (max-width: 900px) {
+  .data-pair {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 40px;
+  }
+  /* The source table and the 14×6 ink matrix need the whole row before they
+     need a second column: below 900 they stack rather than cram six sources
+     into a 300px plate. */
+  .data-split {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 30px;
+  }
+  .data-focus {
+    flex-direction: column;
+  }
+  .data-focus-group + .data-focus-group {
+    margin: 26px 0 0;
+    padding: 0;
+    border-left: 0;
+  }
+}
+
+@media (max-width: 760px) {
+  .data-page .section {
+    margin-top: 34px;
+  }
+  .data-pair {
+    margin-top: 34px;
+    gap: 34px;
+  }
+  .data-split {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 30px;
+  }
+  .data-focus {
+    margin-top: 22px;
+    padding: 12px 0 14px;
+  }
+  .data-focus-row {
+    gap: 10px;
+  }
+  .data-focus-kicker {
+    font-size: 10px;
+  }
+  .data-focus-value {
+    font-size: 25px;
+  }
+  .data-focus-label {
+    font-size: 10px;
+    letter-spacing: 0.05em;
+  }
+  .data-page .section-head {
+    flex-wrap: wrap;
+    row-gap: 3px;
+  }
+  .data-window {
+    width: 100%;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .data-window-btn {
+    height: 44px;
+    padding: 0 13px;
+    font-size: 11px;
+  }
+  .data-window-busy {
+    min-width: 0;
+  }
+  .data-page .page-head-actions {
+    width: 100%;
+    margin-top: 8px;
+  }
+  .data-fig {
+    margin-top: 20px;
+  }
+  .data-fig-head {
+    gap: 10px;
+  }
+  .data-fig-right {
+    white-space: normal;
+    text-align: right;
+  }
+  .data-readouts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 18px;
+  }
+  .data-readout-value {
+    font-size: 11.5px;
+  }
+  .data-readout-line {
+    gap: 3px 16px;
+  }
+  .data-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    margin-left: 0;
+  }
+  /* bars fold into two rows: name and numbers, then the full-width track */
+  .data-bar {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "name num share"
+      "track track track";
+    row-gap: 5px;
+    padding: 7px 0;
+  }
+  .data-bars[data-fail] .data-bar {
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    grid-template-areas:
+      "name num fail share"
+      "track track track track";
+  }
+  .data-bar-track {
+    height: 12px;
+  }
+  .data-bar-track::before {
+    top: 5px;
+  }
+  .data-bar-fill {
+    top: 2px;
+  }
+  .data-col-num {
+    font-size: 8px;
+  }
+  .data-col-tick {
+    font-size: 8px;
+  }
+  .data-cols-plot {
+    gap: 1px;
+  }
+  .data-cols-axis {
+    gap: 1px;
+  }
+  .data-bins-row {
+    grid-template-columns: 52px minmax(0, 1fr) 74px;
+    column-gap: 8px;
+  }
+  .data-bins-name {
+    font-size: 10px;
+  }
+  .data-bins-plot {
+    height: 72px;
+    padding-top: 14px;
+    gap: 2px;
+  }
+  .data-bin-num {
+    font-size: 8px;
+  }
+  .data-bin-edge {
+    font-size: 8px;
+  }
+  .data-bins-stats {
+    font-size: 9px;
+  }
+  .data-scroll-hint {
+    display: block;
+  }
+  .data-matrix {
+    min-width: 540px;
+  }
+  .data-matrix thead th:first-child {
+    width: 88px;
+  }
+  .data-stack-legend {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  /* the by-source table keeps its columns and scrolls instead of stacking
+     into six seven-line blocks */
+  .data-table {
+    display: table;
+    width: 100%;
+    min-width: 0;
+    font-size: 11px;
+  }
+  .data-table thead {
+    display: table-header-group;
+  }
+  .data-table tbody {
+    display: table-row-group;
+  }
+  .data-table tr {
+    display: table-row;
+    padding: 0;
+    border: 0;
+  }
+  .data-table th {
+    display: table-cell;
+    padding: 6px 5px 6px 0;
+    font-size: 9px;
+    letter-spacing: 0.06em;
+  }
+  .data-table td {
+    display: table-cell;
+    padding: 7px 5px 7px 0;
+    border-bottom: 1px solid var(--rule);
+    justify-content: initial;
+  }
+  .data-source-name {
+    font-size: 10.5px;
+  }
+  .data-source-count {
+    font-size: 9px;
+  }
+  .data-table td::before {
+    content: none;
+  }
+}

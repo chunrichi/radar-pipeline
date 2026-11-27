@@ -49,7 +49,7 @@ TABLES: dict[str, str] = {
             audience_tags   TEXT NULL,
             cluster_hint    VARCHAR(128) NULL,
             cluster_label   VARCHAR(255) NULL,
-            cluster_rank    TINYINT DEFAULT 0,
+            cluster_rank    SMALLINT UNSIGNED DEFAULT 0,
             novelty_llm     DECIMAL(4,3) NULL,
             novelty_signal  DECIMAL(4,3) NULL,
             user_signal_score DECIMAL(4,3) NULL,
@@ -119,7 +119,7 @@ TABLES: dict[str, str] = {
         CREATE TABLE IF NOT EXISTS article_cluster_members (
             cluster_id      INT NOT NULL,
             article_id      BIGINT UNSIGNED NOT NULL,
-            rank_in_cluster TINYINT NOT NULL DEFAULT 1,
+            rank_in_cluster SMALLINT UNSIGNED NOT NULL DEFAULT 1,
             PRIMARY KEY (cluster_id, article_id),
             KEY idx_article (article_id),
             KEY idx_cluster_rank (cluster_id, rank_in_cluster),

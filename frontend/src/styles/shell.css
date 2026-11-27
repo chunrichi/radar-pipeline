@@ -1,0 +1,391 @@
+/* ===========================================================
+   The shell: one masthead over the rundown sheet.
+
+   A 60px strip carries the station's identity, the four work
+   areas and the live signal strip. It is the only element that
+   sits above the paper; everything else is content.
+   =========================================================== */
+
+.mast {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: var(--paper);
+  border-bottom: 1px solid var(--rule);
+}
+
+.mast-inner {
+  max-width: calc(var(--wrap) + var(--gutter) * 2);
+  margin: 0 auto;
+  height: var(--mast-h);
+  padding: 0 var(--gutter);
+  display: flex;
+  align-items: center;
+  gap: 26px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: none;
+}
+.brand-mark {
+  width: 8px;
+  height: 8px;
+  background: var(--signal);
+  flex: none;
+}
+.brand-name {
+  font: 500 11px/1 var(--mono);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.nav {
+  display: flex;
+  align-items: stretch;
+  gap: 24px;
+  height: 100%;
+}
+.nav a {
+  position: relative;
+  display: flex;
+  align-items: center;
+  font-size: 13px;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.nav a:hover {
+  color: var(--ink);
+}
+.nav a[aria-current="page"] {
+  color: var(--ink);
+  font-weight: 600;
+}
+.nav a[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--signal);
+}
+
+.mast-live {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  font: 10.5px/1.5 var(--mono);
+  letter-spacing: 0.06em;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.live-item {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 0 12px;
+  border-left: 1px solid var(--rule);
+}
+.live-item:first-child {
+  border-left: 0;
+}
+.live-item:last-child {
+  padding-right: 0;
+}
+.live-label {
+  color: var(--ink-3);
+}
+.live-value {
+  color: var(--ink);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.live-value[data-state="alert"] {
+  color: var(--signal-ink);
+}
+.live-value[data-state="ok"] {
+  color: var(--ink-2);
+}
+.live-dot {
+  width: 6px;
+  height: 6px;
+  background: var(--signal);
+  align-self: center;
+}
+
+.nav a.nav-access {
+  display: none;
+}
+
+.mast-utility {
+  margin-left: 16px;
+  font: 400 11.5px/1 var(--ui);
+  color: var(--ink-3);
+  flex: none;
+}
+.mast-utility:hover {
+  color: var(--ink);
+}
+
+/* a suggestion: the one thing worth doing next, stated under the masthead */
+.suggest {
+  background: var(--signal-wash);
+  border-bottom: 1px solid var(--rule);
+}
+.suggest-inner {
+  max-width: calc(var(--wrap) + var(--gutter) * 2);
+  margin: 0 auto;
+  padding: 0 var(--gutter);
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--ink);
+}
+.suggest-bar {
+  width: 2px;
+  height: 16px;
+  background: var(--signal);
+  flex: none;
+}
+.suggest-text {
+  min-width: 0;
+}
+.suggest-cta {
+  margin-left: auto;
+  font: 500 10.5px/1.5 var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--signal-ink);
+  white-space: nowrap;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* a failed status read, stated without taking the page down */
+.band-error {
+  background: var(--signal-wash);
+  border-bottom: 1px solid var(--signal);
+}
+.band-error-inner {
+  max-width: calc(var(--wrap) + var(--gutter) * 2);
+  margin: 0 auto;
+  padding: 6px var(--gutter);
+  font: 11px/1.5 var(--mono);
+  letter-spacing: 0.02em;
+  color: var(--signal-ink);
+}
+
+/* phone: a mini ticker replaces the masthead once it scrolls away */
+.ticker {
+  display: none;
+}
+
+/* ------- the briefing player --------------------------------------- */
+
+.player {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+.player audio {
+  display: none;
+}
+.player-btn {
+  width: 42px;
+  height: 42px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 0;
+  background: var(--signal);
+  color: #fff;
+  cursor: pointer;
+  transition: background-color 0.12s linear;
+}
+.player-btn:hover {
+  background: var(--signal-ink);
+}
+.player-btn[disabled] {
+  background: var(--ink-3);
+  cursor: not-allowed;
+}
+.player-time {
+  font: 600 13px/1.2 var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.player-total {
+  color: var(--ink-3);
+  font-weight: 400;
+}
+.player-track {
+  position: relative;
+  flex: 1;
+  max-width: 420px;
+  min-width: 80px;
+  height: 2px;
+  background: var(--rule-2);
+}
+.player-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 2px;
+  background: var(--signal);
+}
+.player-fill::after {
+  content: "";
+  position: absolute;
+  right: -1px;
+  top: -4px;
+  width: 2px;
+  height: 10px;
+  background: var(--signal);
+}
+.player-note {
+  font: 10.5px/1.5 var(--mono);
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.player-note a {
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* ------- phone shell ------------------------------------------------ */
+
+@media (max-width: 760px) {
+  .mast-inner {
+    height: auto;
+    padding: 9px 20px 0;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    grid-template-areas:
+      "brand live"
+      "nav nav";
+    row-gap: 4px;
+    column-gap: 12px;
+  }
+  .brand {
+    grid-area: brand;
+  }
+  .mast-live {
+    grid-area: live;
+    justify-self: end;
+    font-size: 10px;
+    letter-spacing: 0.04em;
+  }
+  .live-item {
+    padding: 0 8px;
+  }
+  .live-item .live-label {
+    display: none;
+  }
+  .live-item .live-value::before {
+    content: attr(data-label) " ";
+    color: var(--ink-3);
+  }
+  .live-item:not([data-keep]) {
+    display: none;
+  }
+  .nav {
+    grid-area: nav;
+    gap: 20px;
+    height: 44px;
+    margin-left: -2px;
+  }
+  .nav a {
+    min-height: 44px;
+    font-size: 13px;
+  }
+  .nav a[aria-current="page"]::after {
+    bottom: 7px;
+  }
+  .mast-utility {
+    display: none;
+  }
+  .nav a.nav-access {
+    display: flex;
+    margin-left: auto;
+    color: var(--ink-3);
+    font-size: 12px;
+  }
+  .suggest-inner {
+    padding: 7px 20px;
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .suggest-text {
+    font-size: 11.5px;
+    line-height: 1.5;
+  }
+  .suggest-cta {
+    margin-left: 12px;
+  }
+  .band-error-inner {
+    padding: 6px 20px;
+  }
+
+  .ticker {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    height: 44px;
+    padding: 0 16px;
+    border: 0;
+    border-top: 1px solid var(--ink);
+    background: var(--ink);
+    color: var(--on-ink);
+    font: 500 10.5px/1.4 var(--mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    cursor: pointer;
+  }
+  .ticker-facts {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--rule);
+  }
+  .ticker-facts .live-value {
+    color: var(--on-ink);
+  }
+  .ticker .live-dot {
+    background: var(--signal);
+  }
+
+  .player {
+    flex-wrap: wrap;
+    gap: 10px 12px;
+  }
+  .player-btn {
+    width: 44px;
+    height: 44px;
+  }
+  .player-track {
+    order: 4;
+    flex-basis: 100%;
+    max-width: none;
+  }
+  .player-note {
+    margin-left: auto;
+  }
+}

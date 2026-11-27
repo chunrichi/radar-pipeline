@@ -7,6 +7,7 @@ End-to-end surface for the v3 stack:
   GET  /api/sidebar                       - jev-style 3-section header
   GET  /api/stats                         - source × category counts
   GET  /api/analytics?days=30             - every figure on the 统计 page
+  GET  /api/pipeline/board                - per-item stages + queues (read-only)
   GET  /api/spend                         - cumulative LLM cost
   GET  /api/quota
   POST /api/quota/clear
@@ -35,6 +36,10 @@ End-to-end surface for the v3 stack:
   GET  /api/articles/clusters             - top clusters
   GET  /api/articles/{id}
   GET  /api/articles/{id}/siblings        - other articles in same cluster
+  GET  /api/articles/{id}/deepread        - cached close reading (精读)
+  POST /api/articles/{id}/deepread/stream - one close reading as SSE
+  POST /api/deepread/search               - DeepSeek web search only
+  GET  /api/deepread/status               - capability / model / quota
   POST /api/signals                       - record a single event
   POST /api/signals/batch                 - record many events at once
   GET  /api/backfill
@@ -60,7 +65,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy import bindparam, text
@@ -72,6 +77,7 @@ from .models import Task, Attempt, AttemptItem
 from . import fetchers, attention, clusterer, curation, enrich, schema
 from . import retry
 from . import analytics
+from . import pipeline_board
 from . import scheduler as sched
 import radar as pl
 from .config import settings
@@ -117,6 +123,10 @@ def _init():
         schema.ensure_score_schema(verbose=True)
         schema.ensure_classify_schema(verbose=True)
         schema.ensure_storage_hygiene_schema(verbose=True)
+        # 精读 cache lives in MySQL next to the articles. Imported here so a
+        # deployment without the agent harness still boots the rest of the app.
+        from .deepread.store import ensure_schema as ensure_deepread_schema
+        ensure_deepread_schema(verbose=True)
     except Exception as e:  # never block boot on a migration failure
         print(f"[api] schema ensure failed: {e}", file=__import__("sys").stderr)
     sched.start()
@@ -294,6 +304,26 @@ def analytics_state(days: int = Query(30, ge=analytics.WINDOW_MIN, le=analytics.
     SQLite or the filesystem.
     """
     return analytics.collect(days=days)
+
+
+@app.get("/api/pipeline/board")
+def pipeline_board_state(limit: int = 30, status: str = "all"):
+    """Per-item pipeline board for the 管线 page.
+
+    Fetch is a batch, but classify / score / cluster are per article: this is
+    the one read-only payload that carries every queue count, the latest
+    classify run, and each row's four stage states. It replaces a fan-out of
+    task + article requests that could never agree on the same instant.
+
+    ``limit`` is clamped to 1..80 in the module (not 422ed) and ``status`` is
+    whitelisted to all|pending|failed; an unknown status renders "all". No
+    value from this query string is interpolated into SQL.
+
+    Every block fails on its own (queue → null, items → [], run → null), so a
+    dead MySQL or a missing article_clusters table still answers 200 and lets
+    the frontend render "unknown" instead of a blank page.
+    """
+    return pipeline_board.get_board(limit=limit, status=status)
 
 
 @app.get("/api/spend")
@@ -1708,6 +1738,152 @@ def get_article_siblings(article_id: int):
         """), {"ch": ch, "i": article_id}).fetchall()
     return [_serialize_article(dict(r._mapping)) for r in rows]
 
+# ----- Deep read (精读) -----
+
+def _load_article_for_deepread(article_id: int) -> Optional[dict]:
+    """The detail row with its body — exactly what the agent is allowed to read."""
+    with mysql_session() as s:
+        select_cols, _ = _article_columns(s, include_content=True)
+        row = s.execute(text(
+            f"SELECT {select_cols} FROM articles WHERE id=:i AND {schema.live()}"
+        ), {"i": article_id}).first()
+    if not row:
+        return None
+    return _serialize_article(dict(row._mapping), include_content=True)
+
+
+def _deepread_module():
+    """Import the optional agent package only when a route actually needs it."""
+    from . import deepread
+    return deepread
+
+
+class DeepReadStreamIn(BaseModel):
+    force: bool = False
+
+
+class DeepReadSearchIn(BaseModel):
+    query: str
+    count: Optional[int] = None
+    article_id: Optional[int] = None
+
+
+@app.get("/api/deepread/status")
+def deepread_status():
+    """What the panel needs to render its idle/disabled states honestly."""
+    try:
+        module = _deepread_module()
+        return {"available": True, **module.status()}
+    except Exception as exc:
+        print(f"[deepread] status import failed: {exc}", file=sys.stderr)
+        return {
+            "available": False,
+            "enabled": False,
+            "search_configured": bool(settings.deepseek_api_key),
+            "error": "精读运行时没有安装（pydantic-ai）。",
+        }
+
+
+@app.get("/api/articles/{article_id}/deepread")
+def get_deepread(article_id: int):
+    """The last cached report, if one exists. 404 is the normal "not yet"."""
+    article = _load_article_for_deepread(article_id)
+    if not article:
+        raise HTTPException(404, "article not found")
+    try:
+        module = _deepread_module()
+    except Exception:
+        raise HTTPException(503, detail={
+            "code": "deepread_unavailable",
+            "message": "精读运行时没有安装（pydantic-ai）。",
+        })
+    cached = module.get_cached(article)
+    if not cached:
+        raise HTTPException(404, detail={
+            "code": "deepread_none",
+            "message": "这篇文章还没有精读。",
+        })
+    return {"article_id": article_id, **cached}
+
+
+@app.post("/api/articles/{article_id}/deepread/stream")
+async def stream_deepread(
+    article_id: int,
+    request: Request,
+    req: DeepReadStreamIn = DeepReadStreamIn(),
+):
+    """One close reading as SSE: phase / tool / read / search / report / done.
+
+    POST because the run spends quota and writes a cache row; the browser reads
+    the response body with fetch() rather than EventSource.
+    """
+    article = _load_article_for_deepread(article_id)
+    if not article:
+        raise HTTPException(404, "article not found")
+    try:
+        module = _deepread_module()
+    except Exception:
+        raise HTTPException(503, detail={
+            "code": "deepread_unavailable",
+            "message": "精读运行时没有安装（pydantic-ai）。",
+        })
+
+    async def event_gen():
+        try:
+            async for evt in module.stream_deepread(article, force=bool(req.force)):
+                if await request.is_disconnected():
+                    break
+                kind = str(evt.get("type") or "message")
+                yield {
+                    "event": kind,
+                    "data": json.dumps(evt, ensure_ascii=False, default=str),
+                }
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # last line of defence for a broken agent stream
+            print(f"[deepread] SSE failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+            yield {
+                "event": "error",
+                "data": json.dumps({
+                    "type": "error",
+                    "code": "stream_failed",
+                    "message": f"精读连接中断（{type(exc).__name__}）。",
+                    "retryable": True,
+                }, ensure_ascii=False),
+            }
+
+    return EventSourceResponse(
+        event_gen(),
+        ping=15,
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/deepread/search")
+async def deepread_search(req: DeepReadSearchIn):
+    """Ad-hoc web search from the 精读 panel: DeepSeek results, no LLM call."""
+    query = " ".join((req.query or "").split())
+    if not query:
+        raise HTTPException(422, detail={
+            "code": "empty_query",
+            "message": "请输入要搜索的词。",
+        })
+    if len(query) > 128:
+        query = query[:128]
+    try:
+        module = _deepread_module()
+    except Exception:
+        raise HTTPException(503, detail={
+            "code": "deepread_unavailable",
+            "message": "精读运行时没有安装（pydantic-ai）。",
+        })
+    try:
+        results = await module.search_related(query, req.count)
+    except module.SearchRequestError as exc:
+        code = 503 if exc.code == "search_not_configured" else 502
+        raise HTTPException(code, detail={"code": exc.code, "message": exc.message})
+    return {"query": query, "results": results}
+
 
 # ----- User signal capture -----
 
@@ -1907,3 +2083,47 @@ def backfill_stop():
 @app.post("/api/backfill/resume")
 def backfill_resume(batch: int = 30, sources: list[str] | None = None):
     return backfill_start(batch=batch, sources=sources)
+
+
+# ----- MCP (Model Context Protocol) -----
+#
+# The dashboard API doubles as an MCP endpoint: `POST /mcp` speaks JSON-RPC 2.0
+# (the JSON half of Streamable HTTP), exposing the data an assistant would
+# otherwise have to reconstruct from ten REST routes. Mounting it here rather
+# than running a second service means the MCP tools travel through exactly the
+# same code paths, DB pool and scheduler state as the UI.
+#
+# Read tools are always advertised; trigger tools are gated behind
+# MCP_ALLOW_ACTIONS=1 (see radar/mcp/server.py). stdio clients use
+# `python -m radar.mcp` and never touch this mount. Set MCP_HTTP=0 to keep the
+# API surface REST-only.
+#
+# The subpackage is imported defensively for the same reason the schema
+# migrations above are: a selective deploy that did not ship `radar/mcp/` should
+# cost the assistant endpoint, not the dashboard. Any failure other than an
+# ImportError still fails the boot, so a genuinely broken MCP module is loud.
+if settings.mcp_http:
+    try:
+        from .mcp.server import register_http_routes
+
+        _mcp_server = register_http_routes(app)
+    except ImportError as exc:  # pragma: no cover - partial checkout / deploy
+        print(f"[api] MCP endpoint unavailable: {exc}", file=sys.stderr)
+
+
+@app.get("/api/mcp")
+def mcp_info():
+    """Connection info for the MCP page; degrades instead of 500-ing.
+
+    The import sits inside the handler for the same reason the `POST /mcp` mount
+    is defensive: a selective deploy without `radar/mcp/` should still render a
+    page that says "MCP 不可用", not a broken dashboard. Any ImportError becomes
+    the same shape the page would otherwise get from `describe_server()`, so the
+    front-end needs only one fallback path.
+    """
+    try:
+        from .mcp.server import describe_server
+
+        return describe_server()
+    except ImportError as exc:
+        return {"available": False, "enabled": False, "error": str(exc)}

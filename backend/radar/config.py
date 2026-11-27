@@ -141,6 +141,47 @@ class Settings:
     # app scheduler fire rules by itself (then disable the timers).
     scheduler_autorun: bool = os.getenv("SCHEDULER_AUTORUN", "0") == "1"
 
+    # --- MCP (Model Context Protocol) -------------------------------------
+    # Read-only tools are always advertised to clients. Trigger tools
+    # (fetch/classify/rule) hit the network or spend LLM quota, so they stay
+    # hidden unless explicitly enabled: an assistant should not be able to burn
+    # a Token Plan window just because it could.
+    mcp_allow_actions: bool = os.getenv("MCP_ALLOW_ACTIONS", "0") == "1"
+    # 1 = radar-api also serves `POST /mcp` (the JSON half of Streamable HTTP),
+    # so a remote agent talks to the same process that owns the scheduler and
+    # the DB pool. 0 keeps the API REST-only; stdio clients are unaffected.
+    mcp_http: bool = os.getenv("MCP_HTTP", "1") == "1"
+
+    # --- Deep read (精读 agent) -------------------------------------------
+    # A one-click close reading of the whole article. The agent runtime is
+    # PydanticAI (open source, MIT), the search tool is DeepSeek's Search API,
+    # and the report itself is written by the MiniMax model above. Everything
+    # can be switched off without removing the route: the panel then explains
+    # that the feature is disabled instead of failing mid-run.
+    deepread_enabled: bool = os.getenv("DEEPREAD_ENABLED", "1") == "1"
+    # Empty = use LLM_MODEL. A cheaper model can be pinned here for the agent.
+    deepread_model: str = os.getenv("DEEPREAD_MODEL", "")
+    # Bump when the output schema or the instructions change: cached reports
+    # from an older prompt are then shown as stale instead of silently reused.
+    deepread_prompt_version: str = os.getenv("DEEPREAD_PROMPT_VERSION", "dr1")
+    # Hard caps per run. The tool refuses the (N+1)th call, so a model that
+    # keeps searching can burn at most this many DeepSeek requests.
+    deepread_max_searches: int = int(os.getenv("DEEPREAD_MAX_SEARCHES", "4"))
+    deepread_search_count: int = int(os.getenv("DEEPREAD_SEARCH_COUNT", "6"))
+    # The body is read through a tool, in chunks, so a 100k-character article
+    # never has to sit in the prompt at once.
+    deepread_read_chunk_chars: int = int(os.getenv("DEEPREAD_READ_CHUNK_CHARS", "12000"))
+    deepread_max_content_chars: int = int(os.getenv("DEEPREAD_MAX_CONTENT_CHARS", "60000"))
+    deepread_max_tokens: int = int(os.getenv("DEEPREAD_MAX_TOKENS", "8000"))
+    deepread_timeout_s: int = int(os.getenv("DEEPREAD_TIMEOUT_S", "240"))
+    deepread_cache_days: int = int(os.getenv("DEEPREAD_CACHE_DAYS", "90"))
+    # DeepSeek Search API (POST {base}/v1/tools/search). Separate key and bill
+    # from MiniMax; without it the agent still reads the article, it just
+    # cannot search, and the report says so.
+    deepseek_api_key: str = os.getenv("DEEPSEEK_API_KEY", "")
+    deepseek_base_url: str = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip("/")
+    deepseek_search_timeout_s: int = int(os.getenv("DEEPSEEK_SEARCH_TIMEOUT_S", "45"))
+
     # One clock for display and computation: Asia/Shanghai (北京时间). Every
     # naive datetime stored or returned goes through radar/clock.py, which uses
     # this zone. Quota windows reset on fixed boundaries (00/05/10/15/20) of it.

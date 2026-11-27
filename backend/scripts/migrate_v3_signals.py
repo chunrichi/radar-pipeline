@@ -41,7 +41,7 @@ NEW_COLUMNS: list[tuple[str, str]] = [
     ("cluster_label", "VARCHAR(255) DEFAULT NULL"),
     # Which sibling in this cluster is "the best read" (rank among siblings).
     # 1 = best. 0 = not part of any cluster.
-    ("cluster_rank", "TINYINT DEFAULT 0"),
+    ("cluster_rank", "SMALLINT UNSIGNED DEFAULT 0"),
     # LLM-claimed novelty (0-1). Combined with embedding-similarity novelty
     # to produce `novelty_signal` in the API response.
     ("novelty_llm", "DECIMAL(4,3) DEFAULT NULL"),
@@ -87,7 +87,7 @@ NEW_TABLES: dict[str, str] = {
         CREATE TABLE IF NOT EXISTS article_cluster_members (
             cluster_id   INT NOT NULL,
             article_id   INT NOT NULL,
-            rank_in_cluster TINYINT NOT NULL DEFAULT 1,
+            rank_in_cluster SMALLINT UNSIGNED NOT NULL DEFAULT 1,
             PRIMARY KEY (cluster_id, article_id),
             INDEX idx_article (article_id),
             INDEX idx_cluster_rank (cluster_id, rank_in_cluster)

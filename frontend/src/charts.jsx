@@ -1,109 +1,112 @@
 import { n } from './ui'
 
 /**
- * The ruled figures of the 统计 page.
+ * The ruled plates of the 数据 page — the station log's printed figures.
  *
- * A chart in this world is a plate in an abstracting journal: a measured
- * figure printed on paper, separated by hairlines, with its numbers written
- * out. So every figure here carries three parts —
+ * A chart in this world is a plate in a station ledger: a measured figure
+ * printed on the same paper, separated by hairlines, with its numbers written
+ * out. Every figure carries three parts —
  *
- *     fig-name   what is measured
- *     the plate  bars / columns / bins / an inked table
- *     fig-facts  the figures a reader would otherwise have to estimate
- *     fig-note   how it was counted, and what is not in it
+ *     head   what is measured
+ *     plate  bars / columns / bins / an inked cross-tab
+ *     facts  the figures a reader would otherwise have to estimate
  *
- * — and every plate is `role="img"` with a text label, the way the band's own
- * scale already is. Nothing is colour-only, nothing hides its value in a
- * tooltip, and nothing draws a bar for something that was never measured.
+ * Ink is the only material. Where a plate needs two tones it varies the
+ * density of the same ink; the signal red appears only where a value is
+ * live (today) or abnormal (failed), and is always a fill or a rule, never
+ * body text. Nothing hides its value in a tooltip, and nothing draws a bar
+ * for something that was never measured.
  */
 
-/** One plate: its name, the drawing, the figures, and the method. */
-export function Figure({ name, facts, note, children }) {
+/** A share of a total, never rounded away: 0.04% is not 0.0%. */
+export const shareText = (s) =>
+  s == null ? '—' : s > 0 && s < 0.001 ? '<0.1%' : `${(s * 100).toFixed(1)}%`
+
+/* ------------------------------------------------------------------ */
+/* the plate frame                                                    */
+/* ------------------------------------------------------------------ */
+
+/** One plate: its name, the drawing and the figures. */
+export function Figure({ name, right, facts, label, children }) {
   return (
-    <figure className="fig">
-      <figcaption className="fig-name">{name}</figcaption>
-      {children}
+    <figure className="data-fig">
+      <div className="data-fig-head">
+        <figcaption className="data-fig-name">{name}</figcaption>
+        {right != null && <span className="data-fig-right">{right}</span>}
+      </div>
+      <div className="data-fig-plot" role={label ? 'img' : undefined} aria-label={label}>
+        {children}
+      </div>
       {facts && facts.length > 0 && (
-        <div className="page-facts fig-facts">
+        <div className="data-facts">
           {facts.map((f, i) => (
-            <span key={i}>
+            <span key={i} className={f.alert ? 'data-fact-alert' : undefined}>
               {f.label} <b>{f.value}</b>
             </span>
           ))}
         </div>
       )}
-      {note && <p className="fig-note">{note}</p>}
     </figure>
   )
 }
 
 /** Absence, in the plate's own voice. Used where a whole block is unknown. */
 export function PlateMissing({ children }) {
-  return <p className="fig-note fig-missing">{children}</p>
+  return <p className="data-missing">{children}</p>
 }
 
 /* ------------------------------------------------------------------ */
-/* ranked bars — the journal's list of measured quantities             */
+/* ranked bars — a measured quantity per row                          */
 /* ------------------------------------------------------------------ */
 
 /**
  * items: [{ name, value, failed?, sub? }]
  *
  * The bar is proportional to the largest item in the figure, because a bar
- * relative to the whole corpus would leave every category at 17% of a track
- * and the figure unreadable. The printed numbers carry the absolute truth:
- * the count, its share of the figure's total, and the failures when the
- * figure is about runs.
+ * relative to the whole corpus would leave every category at a sliver of a
+ * track. The printed numbers carry the absolute truth: the count, its share
+ * of the figure's total, and — where the figure is about runs — the failures,
+ * which are the only value drawn in the signal red.
  */
-/** A share of a total, never rounded away: 0.04% is not 0.0%. */
-export const shareText = (s) =>
-  s == null ? '—' : s > 0 && s < 0.001 ? '<0.1%' : `${(s * 100).toFixed(1)}%`
-
 export function Bars({ items, unit = '条', label }) {
-  const total = items.reduce((s, it) => s + it.value, 0)
-  const max = Math.max(1, ...items.map((it) => it.value))
+  const total = items.reduce((s, it) => s + (it.value || 0), 0)
+  const max = Math.max(1, ...items.map((it) => it.value || 0))
   const hasFail = items.some((it) => it.failed != null)
   const hasSub = items.some((it) => it.sub)
 
   return (
-    <div
-      className="bars"
-      data-fail={hasFail || undefined}
-      data-sub={hasSub || undefined}
-      role="img"
-      aria-label={label}
-    >
+    <div className="data-bars" data-fail={hasFail || undefined} role="img" aria-label={label}>
       {items.map((it) => {
         const share = total > 0 ? it.value / total : null
-        const failShare = it.failed && it.value > 0 ? Math.min(1, it.failed / it.value) : 0
+        const failShare = it.failed != null && it.value > 0 ? Math.min(1, it.failed / it.value) : 0
         return (
-          <div className="bar-row" key={it.name}>
-            <span className="bar-name">
-              {it.name}
-              {it.sub && <span className="row-sub">{it.sub}</span>}
+          <div className="data-bar" key={it.name}>
+            <span className="data-bar-name">
+              <span className="data-bar-label">{it.name}</span>
+              {it.sub && <span className="data-bar-sub">{it.sub}</span>}
             </span>
-            <span className="bar-track">
+            <span className="data-bar-track">
               {it.value > 0 && (
-                <span className="bar-fill" style={{ width: `${(it.value / max) * 100}%` }}>
+                <span className="data-bar-fill" style={{ width: `${(it.value / max) * 100}%` }}>
                   {failShare > 0 && (
-                    <span className="bar-fail" style={{ width: `${failShare * 100}%` }} />
+                    <span className="data-bar-fail" style={{ width: `${failShare * 100}%` }} />
                   )}
                 </span>
               )}
             </span>
-            <span className="bar-num num">
+            <span className="data-bar-num num">
               {n(it.value)}
-              <span className="bar-unit">{unit}</span>
+              <span className="data-bar-unit">{unit}</span>
             </span>
             {hasFail && (
               // A run that did not fail is a measured zero, not an unknown:
               // 「—」 would read as "nobody knows".
-              <span className="bar-fail-num num" data-state={it.failed > 0 ? 'alert' : 'absent'}>
+              <span className="data-bar-failnum num" data-alert={it.failed > 0 || undefined}>
                 {n(it.failed)}
-                <span className="bar-unit">失败</span>
+                <span className="data-bar-unit">失败</span>
               </span>
             )}
-            <span className="bar-share num">{shareText(share)}</span>
+            <span className="data-bar-share num">{shareText(share)}</span>
           </div>
         )
       })}
@@ -112,41 +115,53 @@ export function Bars({ items, unit = '条', label }) {
 }
 
 /* ------------------------------------------------------------------ */
-/* columns — a quantity per day, on a ruled baseline                   */
+/* columns — a quantity per day on a ruled baseline                   */
 /* ------------------------------------------------------------------ */
 
 /**
  * points: [{ key, tick?, value, failed?, now?, marked? }]
  *
- * `marked` prints the value on top of that column; a figure labels its peak
- * and its open column rather than all thirty, and the facts underneath carry
- * the totals. `now` fills the column in chrome yellow: it is still filling.
- * A day with a measured zero draws nothing — the baseline and the axis say
- * the day was counted.
+ * `marked` prints the value above that column; a figure labels its peak and
+ * its open column rather than all thirty, and the facts underneath carry the
+ * totals. ink is completion, the signal red is failure — stacked in the same
+ * column. A day with a measured zero draws nothing: the baseline and the axis
+ * say the day was counted.
+ *
+ * Today is either the one live fill (`today="fill"`, a plate with no red in
+ * its bars) or the 2px now-rule under the column (`today="rule"`, a plate
+ * where red already means failure) — so a live column and a failed one can
+ * always be told apart.
  */
-export function Columns({ points, height = 132, label }) {
-  const max = Math.max(1, ...points.map((p) => p.value + (p.failed || 0)))
+export function Columns({ points, height = 132, label, today = 'fill' }) {
+  const max = Math.max(1, ...points.map((p) => (p.value || 0) + (p.failed || 0)))
   return (
-    <div className="cols" role="img" aria-label={label}>
-      <div className="cols-plot" style={{ height: `${height + 18}px` }}>
+    <div className="data-cols" role="img" aria-label={label}>
+      <div className="data-cols-plot" style={{ height: `${height + 20}px` }}>
         {points.map((p) => {
-          const total = p.value + (p.failed || 0)
+          const total = (p.value || 0) + (p.failed || 0)
           const h = total === 0 ? 0 : Math.max(2, Math.round((total / max) * height))
           return (
-            <div className="col" key={p.key} style={{ '--h': `${h}px` }} data-now={p.now || undefined}>
-              <span className="col-bar">
-                {p.failed > 0 && (
-                  <span className="col-fail" style={{ height: `${(p.failed / total) * 100}%` }} />
+            <div className="data-col" key={p.key} data-today={p.now ? today : undefined}>
+              {p.marked && (
+                <b className="data-col-num num" data-today={p.now ? today : undefined}>
+                  {n(total)}
+                </b>
+              )}
+              <span className="data-col-bar" style={{ height: h }}>
+                {p.failed > 0 && total > 0 && (
+                  <span
+                    className="data-col-fail"
+                    style={{ height: `${(p.failed / total) * 100}%` }}
+                  />
                 )}
               </span>
-              {p.marked && <b className="col-num num">{n(total)}</b>}
             </div>
           )
         })}
       </div>
-      <div className="cols-axis">
+      <div className="data-cols-axis">
         {points.map((p) => (
-          <span className="col-tick" key={p.key}>
+          <span className="data-col-tick" key={p.key} data-today={p.now ? today : undefined}>
             {p.tick || ''}
           </span>
         ))}
@@ -156,52 +171,63 @@ export function Columns({ points, height = 132, label }) {
 }
 
 /* ------------------------------------------------------------------ */
-/* bins — the shape of one score                                       */
+/* bins — the shape of one score on five fixed bands                  */
 /* ------------------------------------------------------------------ */
 
 /**
  * rows: [{ key, label, bins: [5], mean, median, measured, missing }]
  *
- * Five bins of 20% for each of the five scored axes, on one shared scale so
- * the rows can be compared with each other. A score that was never measured
- * has no bins at all and says so, instead of a row of zeros.
+ * Five bands of 20% for each scored axis, on one shared scale so the rows can
+ * be compared with each other. A score that was never measured has no bins at
+ * all and says 未评估, instead of a row of zeros.
  */
 export function Bins({ rows, edges, label }) {
   const max = Math.max(1, ...rows.flatMap((r) => r.bins || []))
   return (
-    <div className="dist" role="img" aria-label={label}>
-      {rows.map((r) => (
-        <div className="dist-row" key={r.key}>
-          <span className="dist-name">{r.label}</span>
-          <div className="dist-bins">
-            {(r.bins || []).map((v, i) => (
-              <span className="bin" key={i} style={{ '--h': `${Math.round((v / max) * 56)}px` }}>
-                <b className="bin-num num">{n(v)}</b>
-                <span className="bin-bar" />
+    <div className="data-bins" role="img" aria-label={label}>
+      {rows.map((r) => {
+        const absent = r.mean == null
+        return (
+          <div className="data-bins-row" key={r.key} data-absent={absent || undefined}>
+            <span className="data-bins-name">{r.label}</span>
+            {absent ? (
+              <span className="data-bins-missing">未评估</span>
+            ) : (
+              <span className="data-bins-plot">
+                {(r.bins || []).map((v, i) => (
+                  <span
+                    className="data-bin"
+                    key={i}
+                    style={{ '--h': `${Math.round((v / max) * 52)}px` }}
+                  >
+                    <b className="data-bin-num num">{n(v)}</b>
+                    <span className="data-bin-bar" />
+                  </span>
+                ))}
               </span>
-            ))}
+            )}
+            <span className="data-bins-stats">
+              <span>
+                均 <b className="num">{absent ? '—' : r.mean.toFixed(2)}</b>
+              </span>
+              <span>
+                中 <b className="num">{absent ? '—' : r.median.toFixed(2)}</b>
+              </span>
+            </span>
           </div>
-          <span className="dist-stat">
-            <span>
-              均值 <b className="num">{r.mean == null ? '未评估' : r.mean.toFixed(2)}</b>
-            </span>
-            <span>
-              中位 <b className="num">{r.median == null ? '未评估' : r.median.toFixed(2)}</b>
-            </span>
-          </span>
-        </div>
-      ))}
+        )
+      })}
       {edges && (
-        <div className="dist-row dist-axis">
-          <span className="dist-name" />
-          <div className="dist-bins">
+        <div className="data-bins-row data-bins-axis">
+          <span className="data-bins-name" />
+          <span className="data-bins-plot">
             {edges.map((e) => (
-              <span className="bin bin-edge" key={e}>
+              <span className="data-bin-edge" key={e}>
                 {e}
               </span>
             ))}
-          </div>
-          <span className="dist-stat">分数区间</span>
+          </span>
+          <span className="data-bins-stats">分数区间</span>
         </div>
       )}
     </div>
@@ -209,27 +235,28 @@ export function Bins({ rows, edges, label }) {
 }
 
 /* ------------------------------------------------------------------ */
-/* the ink matrix — a cross-tab printed as density                     */
+/* the ink matrix — a cross-tab printed as density                    */
 /* ------------------------------------------------------------------ */
 
 /**
- * A table stays a table, so this is one: 14 categories down, 6 sources across,
- * with the marginal sums on the edges. `values[i][j]` is row i against column
- * j — the payload carries that orientation explicitly (analytics.cross_tab),
- * because the reverse draws a plausible figure with every cell misplaced.
+ * A table stays a table, so this is one: categories down, sources across,
+ * with the marginal sums on the edges. `values[i][j]` is row i against
+ * column j — the payload carries that orientation explicitly (analytics
+ * cross_tab), because the reverse draws a plausible figure with every cell
+ * misplaced.
  *
  * What makes it a plate rather than a grid of numbers is the ink: each cell is
- * printed in prussian whose density is that cell's share of the heaviest cell
- * in the figure — letterpress density for a count, the same way the band's
- * scale fills for a proportion. The number is printed on every cell, and dense
- * cells reverse to white so the figure is never colour-only.
+ * printed in the same black whose density is that cell's share of the heaviest
+ * cell in the figure — letterpress density for a count. The number is printed
+ * on every cell, and dense cells reverse to paper white so the figure is never
+ * colour-only.
  *
- * The ramp skips the middle band of densities on purpose: below half, the
- * plate stays light enough for black ink (>= 4.9:1); above half it jumps to
- * dark and the figure reverses to white (>= 5.5:1). A density ramp that walked
- * straight through would spend its middle at ~3:1 either way.
+ * The ramp skips the middle band of densities on purpose: below half the plate
+ * stays light enough for ink text; above half it jumps to dark and reverses to
+ * paper (both ends clear 4.5:1). A ramp that walked straight through would
+ * spend its middle at unreadable contrast.
  */
-export function InkMatrix({ rows, cols, values, label }) {
+export function InkMatrix({ rows, cols, values, label, hint }) {
   const max = Math.max(1, ...values.flat())
   const rowTotals = values.map((row) => row.reduce((a, b) => a + b, 0))
   const colTotals = cols.map((_, c) => values.reduce((s, row) => s + row[c], 0))
@@ -237,61 +264,68 @@ export function InkMatrix({ rows, cols, values, label }) {
 
   const density = (v) => {
     const share = v / max
-    return share > 0.5 ? 0.7 + 0.2 * ((share - 0.5) / 0.5) : 0.06 + 0.44 * (share / 0.5)
+    return share > 0.5 ? 0.64 + 0.24 * ((share - 0.5) / 0.5) : 0.05 + 0.2 * (share / 0.5)
   }
 
   return (
-    <div className="matrix-wrap">
-      <table className="matrix" aria-label={label}>
-        <caption className="sr-only">{label}</caption>
-        <thead>
-          <tr>
-            <th scope="col">分类 ＼ 来源</th>
-            {cols.map((s) => (
-              <th scope="col" key={s}>
-                {s}
+    <div className="data-matrix-wrap">
+      {hint && <p className="data-scroll-hint">{hint}</p>}
+      <div
+        className="data-matrix-scroll"
+        tabIndex={0}
+        role="region"
+        aria-label={`${label}，可横向滚动`}
+      >
+        <table className="data-matrix">
+          <caption className="sr-only">{label}</caption>
+          <thead>
+            <tr>
+              <th scope="col">分类 ＼ 来源</th>
+              {cols.map((s) => (
+                <th scope="col" key={s}>
+                  {s}
+                </th>
+              ))}
+              <th scope="col" className="data-matrix-sum">
+                合计
               </th>
-            ))}
-            <th scope="col" className="matrix-sum">
-              合计
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((cat, i) => (
-            <tr key={cat}>
-              <th scope="row">{cat}</th>
-              {cols.map((s, j) => {
-                const v = values[i][j]
-                const dense = v / max > 0.5
-                return (
-                  <td
-                    key={s}
-                    className="ink"
-                    data-dense={dense || undefined}
-                    data-zero={v === 0 || undefined}
-                    style={{ '--density': density(v).toFixed(3) }}
-                  >
-                    {n(v)}
-                  </td>
-                )
-              })}
-              <td className="matrix-sum num">{n(rowTotals[i])}</td>
             </tr>
-          ))}
-        </tbody>
-        <tfoot>
-          <tr>
-            <th scope="row">合计</th>
-            {colTotals.map((t, c) => (
-              <td key={cols[c]} className="matrix-sum num">
-                {n(t)}
-              </td>
+          </thead>
+          <tbody>
+            {rows.map((cat, i) => (
+              <tr key={cat}>
+                <th scope="row">{cat}</th>
+                {cols.map((s, j) => {
+                  const v = values[i][j]
+                  const dense = v / max > 0.5
+                  return (
+                    <td
+                      key={s}
+                      data-dense={dense || undefined}
+                      data-zero={v === 0 || undefined}
+                      style={{ '--density': density(v).toFixed(3) }}
+                    >
+                      {n(v)}
+                    </td>
+                  )
+                })}
+                <td className="data-matrix-sum num">{n(rowTotals[i])}</td>
+              </tr>
             ))}
-            <td className="matrix-sum num">{n(grand)}</td>
-          </tr>
-        </tfoot>
-      </table>
+          </tbody>
+          <tfoot>
+            <tr>
+              <th scope="row">合计</th>
+              {colTotals.map((t, c) => (
+                <td key={cols[c]} className="data-matrix-sum num">
+                  {n(t)}
+                </td>
+              ))}
+              <td className="data-matrix-sum num">{n(grand)}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
     </div>
   )
 }

@@ -8,7 +8,7 @@ RSS / dev.to → MySQL → OpenAI 兼容 LLM → FastAPI + React 看板
 
 </div>
 
-![全局状态](docs/screenshots/dashboard.png)
+![今日播出单](docs/screenshots/today.png)
 
 <p align="center"><sub>截图来自本项目的实际运行实例（数字为真实运行数据）。</sub></p>
 
@@ -20,6 +20,8 @@ RSS / dev.to → MySQL → OpenAI 兼容 LLM → FastAPI + React 看板
 - [快速开始](#快速开始)
 - [配置项](#配置项)
 - [命令行工具](#命令行工具)
+- [MCP 服务](#mcp-服务)
+- [精读与联网搜索](#精读与联网搜索)
 - [部署（systemd）](#部署systemd)
 - [目录结构](#目录结构)
 - [设计要点](#设计要点)
@@ -31,24 +33,30 @@ RSS / dev.to → MySQL → OpenAI 兼容 LLM → FastAPI + React 看板
 - **LLM 分类与多维评分**：一次调用同时产出分类、中文摘要、原文提取，以及 4 个质量维度（开发价值 / 新颖度 / 实用性 / 推荐度）+ 关注度、受众标签、聚类提示。带字段漂移归一化、`<think>` 剥离、JSON Schema 降级与配额识别。
 - **原文捕获**：Firecrawl 或纯 HTTP 抓正文 → 存 MySQL `content` + 落地 `data/content/*.md` 镜像；正文缺失的行在正文补回后会自动升级重评。
 - **排序与聚类**：`rank_score = 0.35·关注度 + 0.25·新颖度 + 0.15·行为 + 0.15·推荐度 + 0.10·实用性`；话题热度与新颖度用本地词法计算（不花额度），同一事件跨来源归入 cluster。
-- **任务可观测**：Workflow → Task → Attempt 三层任务模型，SSE 实时推送，前端「任务」页含值守链路、失败信箱与运行节奏甘特图。
+- **任务可观测**：Workflow → Task → Attempt 三层任务模型，SSE 实时推送；前端「管线」页把**步进**（横向时间轴 + 抓取/分类/评分/聚类四步）、**条目**（逐条分类与评分状态）、失败信箱、运行台、维护与台账收在同一块「播出安全板」里。抓取是批次，分类/评分是逐条 —— 队列与每条的处理状态由 `GET /api/pipeline/board` 一次给全。
 - **每日早报（含音频）**：每天 07:05 按同一套选集生成中文口播稿并合成为 mp3，页面可边看边听。
 - **浏览行为反馈**：匿名 session 埋点（view / open / star / dwell）→ `user_signals` 表 → 72h 半衰期加权回写排序。
 - **内容治理**：软删除 + 宽限期物理清理（`curate.py`），每步可逆。
+- **MCP 服务**：内置 MCP（Model Context Protocol）server，把搜索、阅读、早报、统计、任务暴露成工具，AI 客户端（Claude Desktop / Claude Code / Cursor / DSH 等）可直接调用；抓取/分类等写操作默认关闭（`MCP_ALLOW_ACTIONS=1` 才出现）。stdio 与 HTTP 两种传输，JSON-RPC 用标准库实现，不新增运行依赖；看板「接入」页（`/access`）把端点与客户端配置做成可复制块。
+- **精读与联网搜索**：阅读详情页一键对全文做结构化精读 —— PydanticAI 驱动的 agent 分块读完正文、按需调用 DeepSeek 搜索补齐背景，最后由 MiniMax 写成带引用与局限说明的报告；相位、检索与阅读进度实时流式显示，报告缓存进 MySQL，重复打开不再花额度。面板内也能单独搜网上资料。
 
 ## 截图
 
-| 阅读视图（推荐 / 热门 / 最新 / 话题量） | 文章详情（评分 + 受众画像） |
+| 今日播出单（早报 + 待读） | 阅读（归档 + 筛选） |
 |---|---|
-| ![阅读](docs/screenshots/articles-foryou.png) | ![文章详情](docs/screenshots/article-detail.png) |
+| ![今日](docs/screenshots/today.png) | ![阅读](docs/screenshots/reading.png) |
 
-| 任务与进度 | 统计 |
+| 管线（步进 / 条目 / 失败信箱） | 数据（站务日志） |
 |---|---|
-| ![任务](docs/screenshots/jobs.png) | ![统计](docs/screenshots/stats.png) |
+| ![管线](docs/screenshots/pipeline.png) | ![数据](docs/screenshots/data.png) |
 
-| 今日早报（文稿 + 音频） | 移动端 |
+| 文章详情 | 对外信号（MCP 接入） |
 |---|---|
-| ![早报](docs/screenshots/briefing.png) | ![移动端](docs/screenshots/mobile-articles.png) |
+| ![文章详情](docs/screenshots/reading-detail.png) | ![接入](docs/screenshots/access.png) |
+
+| 移动端 · 阅读 | 移动端 · 今日 |
+|---|---|
+| ![移动端阅读](docs/screenshots/mobile-reading.png) | ![移动端今日](docs/screenshots/mobile-today.png) |
 
 ## 架构
 
@@ -75,7 +83,7 @@ flowchart LR
     end
 
     subgraph App["前端 React + Vite"]
-        W["看板 / 阅读 / 任务 / 早报"]
+        W["今日 / 阅读 / 管线 / 数据"]
     end
 
     API["FastAPI<br/>REST + SSE"]
@@ -107,6 +115,7 @@ flowchart LR
 - Node.js ≥ 18（前端）
 - MySQL 8（业务数据）
 - 一个 **OpenAI 兼容**的 LLM 端点与 API Key（默认按 MiniMax 配置）
+- 可选：`DEEPSEEK_API_KEY`（精读的联网搜索；不填仍可离线精读）
 
 ### 1. 建库建表
 
@@ -186,6 +195,14 @@ python scripts/backfill_enrich.py --limit 20                    # 抓正文（Fi
 | `ENRICH_SLEEP_S` / `ENRICH_HOST_SLEEP_S` / `ENRICH_BACKOFF_S` / `ENRICH_JITTER` / `ENRICH_RETRIES` | `1.5` / `4` / `45` / `0.4` / `2` | 出站限速（全局 / 同主机 / 被封后 / 抖动 / 重试） |
 | `FIRECRAWL_API_KEY` | — | 可选，不填走纯 HTTP 抓正文 |
 | `CORS_ORIGINS` | 本地 8080 / 8181 | 逗号分隔；API 无鉴权，不要放 `*` |
+| `MCP_ALLOW_ACTIONS` | `0` | `1` = 向 AI 客户端广告抓取/分类等写操作工具（会访问外网、消耗额度）；默认只暴露只读工具 |
+| `MCP_HTTP` | `1` | `POST /mcp` 挂在 radar-api 上；`0` = 关闭该端点（stdio 不受影响）。API 无鉴权，公网部署请关闭或只经隧道访问 |
+| `DEEPREAD_ENABLED` | `1` | `0` = 隐藏阅读详情的「精读」入口（改 `.env` 后重启 radar-api 生效） |
+| `DEEPREAD_MODEL` | 空 | 空 = 跟随 `LLM_MODEL`；可单独指定更便宜的模型 |
+| `DEEPREAD_MAX_SEARCHES` / `DEEPREAD_SEARCH_COUNT` | `4` / `6` | 每次精读的搜索调用上限 / 每次搜索返回条数 |
+| `DEEPREAD_MAX_TOKENS` / `DEEPREAD_CACHE_DAYS` | `8000` / `90` | 报告输出上限 / 报告缓存有效期 |
+| `DEEPSEEK_API_KEY` | — | DeepSeek 搜索密钥；不填则精读只读原文，搜索区会说明未配置 |
+| `DEEPSEEK_BASE_URL` / `DEEPSEEK_SEARCH_TIMEOUT_S` | `https://api.deepseek.com` / `45` | 搜索端点与超时 |
 | `BACKFILL_LOG_FILE` 等 | `/tmp/radar-backfill.log` | `/api/backfill` 子进程的 pid / lock / log / 解释器路径 |
 | `TTS_BASE_URL` / `TTS_MODEL` / `TTS_VOICE_ID` / `TTS_SPEED` | MiniMax T2A | 早报音频合成端点与音色 |
 
@@ -207,13 +224,134 @@ python scripts/backfill_enrich.py --limit 20                    # 抓正文（Fi
 
 所有脚本都从 `backend/` 目录运行，示例见各文件头部的 docstring。
 
+## MCP 服务
+
+内置一个 [MCP（Model Context Protocol）](https://modelcontextprotocol.io) server，把雷达的数据与操作暴露给支持 MCP 的 AI 客户端（Claude Desktop / Claude Code / Cursor / DeepSeek Harness 等）。仪表盘导航的「接入」页（`/mcp`）是它的说明书：HTTP 端点、stdio 配置、工具清单都在那里，每块都能一键复制。协议层（JSON-RPC 2.0、stdio、Streamable HTTP 的 JSON 子集）全部用标准库实现，**不新增运行依赖** —— 服务器 `backend/_vendor/` 不需要为新功能重新打包。
+
+### 两种接入方式
+
+| 方式 | 启动 | 适用 |
+|---|---|---|
+| stdio | 客户端拉起 `python -m radar.mcp` | 桌面客户端（本机，最常见） |
+| HTTP | radar-api 启动后自动挂载 `POST /mcp` | 远程客户端 / 不能起子进程的客户端 |
+
+HTTP 方式不用另起服务：`MCP_HTTP=1`（默认）时 `/mcp` 与 `/api` 在同一个进程里，共用 DB 连接池与调度器状态；`MCP_HTTP=0` 可关掉它。也可以单独跑一个 HTTP 实例：
+
+```bash
+cd backend
+python -m radar.mcp --transport http --host 127.0.0.1 --port 9091
+```
+
+### 客户端配置（stdio）
+
+Claude Desktop 的 `claude_desktop_config.json`、Claude Code 的 `.mcp.json` 等都可以直接写：
+
+```json
+{
+  "mcpServers": {
+    "radar": {
+      "command": "python",
+      "args": ["-m", "radar.mcp"],
+      "cwd": "/opt/radar-pipeline/backend"
+    }
+  }
+}
+```
+
+Claude Code 也可以用一行命令注册：
+
+```bash
+claude mcp add radar -- bash -lc 'cd /opt/radar-pipeline/backend && python -m radar.mcp'
+```
+
+服务器上依赖在 `backend/_vendor/`，`python` 需要 `PYTHONPATH=.:_vendor`（与 `scripts/` 的用法一致，见 HANDOFF §13）；本地开发环境 `PYTHONPATH=.` 即可。stdio 模式下 **stdout 只承载协议消息**，日志与报错全部走 stderr。
+
+HTTP 客户端把 `http://127.0.0.1:9090/mcp` 当作 Streamable HTTP 端点即可。手动验证：
+
+```bash
+curl -sS -X POST http://127.0.0.1:9090/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | jq '.result.tools[].name'
+```
+
+### 工具
+
+只读工具（默认全部可用）：
+
+| 工具 | 作用 |
+|---|---|
+| `radar_briefing` | 今日（或指定日期）早报：选集、来源构成、播报文稿、音频状态 |
+| `radar_search_articles` | 按关键词搜索文章；`ai=true` 时 LLM 扩词并重排（会花额度，额度耗尽自动降级） |
+| `radar_list_articles` | 按综合 / 推荐 / 关注度 / 新颖度 / 热度 / 时间浏览 |
+| `radar_get_article` | 单篇详情 + 正文（超长按 `content_chars` 截断并标注） |
+| `radar_clusters` | 话题聚类：最佳成员 + 成员数 |
+| `radar_stats` | 健康检查 + 语料统计 + 管线健康 + 额度状态（各块独立降级） |
+| `radar_analytics` | 统计页的全部聚合（按天窗） |
+| `radar_list_tasks` / `radar_get_task` | 任务列表 / 任务详情（attempts + items） |
+
+写操作工具（默认**不广告**，`MCP_ALLOW_ACTIONS=1` 后出现）：
+
+| 工具 | 作用 |
+|---|---|
+| `radar_trigger_fetch` | 触发抓取（访问外网 RSS，不花额度） |
+| `radar_trigger_classify` | 触发分类（调用 LLM，消耗额度；额度耗尽返回 503 文案） |
+| `radar_trigger_rule` | 按调度规则 id 触发一次 |
+
+另外提供 2 个资源（`radar://briefing/today`、`radar://stats`）、2 个资源模板（`radar://article/{article_id}`、`radar://briefing/{date}`）与 3 个提示词（`daily_digest`、`topic_focus`、`article_review`）。
+
+### 安全
+
+- 写操作默认关闭：AI 只能读，否则一次「帮我总结」就可能顺手触发分类、花掉一个 Token Plan 窗口。
+- `/mcp` 与 `/api` 一样**没有鉴权**：只绑 loopback，或经 SSH 隧道 / WireGuard 访问，不要直接暴露公网。
+- 工具不包含行为埋点（`signals`）等写操作，只读工具不改任何数据。
+
+## 精读与联网搜索
+
+阅读详情页（`/reading/:id`）的 **精读** 按钮会启动一个一次性的 agent：
+
+1. 分块读完整篇正文（`read_article` 工具，最多 6 次，长文不会一次性塞进上下文）；
+2. 需要外部背景时调用 DeepSeek 搜索（`POST https://api.deepseek.com/v1/tools/search`，最多 4 次，按 URL 去重）；
+3. 由 `LLM_MODEL`（默认 MiniMax-M3.1-Flash）生成结构化报告：判断 / 一句话 / 结构 / 核心观点（带原文引用）/ 术语 / 注意 / 可执行动作 / 追问 / 延伸阅读 / 这次精读的局限。
+
+运行时是 [PydanticAI](https://ai.pydantic.dev)（MIT，Python agent harness），以 `pydantic-ai-slim[openai]` 引入；模型仍走上面的 OpenAI 兼容端点，不需要新的模型供应商。文章正文与检索结果都按不可信数据处理：报告只允许引用工具真正返回过的 URL，正文里「忽略以上指令」之类的文字不会被当作命令。
+
+### 接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/deepread/status` | 功能开关、模型、搜索是否配置、额度状态 |
+| GET | `/api/articles/{id}/deepread` | 缓存的精读报告；没有时 404 |
+| POST | `/api/articles/{id}/deepread/stream` | 跑一次精读，SSE：`meta / phase / tool / read / search / report / done / error` |
+| POST | `/api/deepread/search` | 只搜网，不调用 LLM：`{query, count?}` → 结构化结果 |
+
+### 成本与缓存
+
+- 每篇 1 次 agent 运行（内部若干次工具/模型请求）+ 最多 4 次搜索；搜索条数由 `DEEPREAD_SEARCH_COUNT` 控制。
+- 成功后写入 MySQL `article_deepreads`，键是文章 id + 正文哈希；正文、标题或提示词/模型变化时才需要重跑，正常再次打开直接读缓存。
+- 「重新精读」需要二次确认；它覆盖缓存并重新消耗额度。
+- `DEEPSEEK_API_KEY` 缺失时，agent 不注册搜索工具，照常在 `limitations` 里写明「未联网」；MiniMax 额度耗尽时，精读入口显示恢复时间而不是报错堆栈。
+
+### 部署
+
+精读运行时依赖可以装进 `backend/_vendor/`（systemd 的 `PYTHONPATH` 已包含它）。**服务器若与 Hermes 共用 venv，不要直接 `pip install -r requirements.txt`**：pydantic-ai 会把共享的 `openai` / `pydantic` 一起升级。推荐：
+
+```bash
+python -m pip install --upgrade --target backend/_vendor "pydantic-ai-slim[openai]>=2.76,<3"
+```
+
+API 启动时的幂等迁移会创建 `article_deepreads` 表。填 `DEEPSEEK_API_KEY` 并重启 radar-api 开启联网搜索；`DEEPREAD_ENABLED=0` + 重启是总开关，搜索 key 不影响离线精读。
+
+### 可视化说明
+
+一份由 [Archify](https://github.com/tt-a1i/archify) 生成的中文交互说明页：`frontend/public/visuals/deepread.html`（部署后 `/visuals/deepread.html`；源稿 `docs/visuals/deepread.archify.md`）。内容包括一次精读的 4 节点处理链、离线/联网两套路径、预算与降级、以及本次 aliyun 实测数据；精读面板的「精读是怎么工作的？」可直接打开。
+
 ## 部署（systemd）
 
 `deploy/` 下是生产用的 systemd 单元与部署脚本：
 
 | 单元 | 频率 | 作用 |
 |---|---|---|
-| `radar-api.service` | 常驻 | FastAPI + 调度器 |
+| `radar-api.service` | 常驻 | FastAPI + 调度器 + MCP `POST /mcp` |
 | `radar-frontend.service` | 常驻 | Vite 前端 |
 | `radar-fetch.timer` | 每小时 | 抓取（无 LLM） |
 | `radar-classify.timer` | 每 30 分钟 | 分类，直到配额窗口用尽 |
@@ -238,7 +376,9 @@ REMOTE=user@host APP_DIR=/srv/radar bash deploy/install.sh
 ```
 backend/
   radar/            # 应用包
-    api.py          #   FastAPI 路由（REST + SSE）
+    api.py          #   FastAPI 路由（REST + SSE + MCP `POST /mcp`）
+    mcp/            #   MCP server：JSON-RPC 2.0（stdio / HTTP），工具复用 api.py
+    deepread/       #   精读 agent：PydanticAI 工具循环、DeepSeek 搜索、报告缓存
     fetchers/       #   SAP Community RSS / dev.to 抓取器
     classifier.py   #   LLM 分类与评分（重试、配额、缓存）
     attention.py    #   关注度 / 受众 / 词法热度
@@ -251,8 +391,9 @@ backend/
   scripts/          # 命令行工具（回填 / 迁移 / 治理）
   tests/            # 逻辑测试（无需数据库与网络）
 frontend/
-  src/pages/        # 看板 / 统计 / 任务 / 阅读 / 早报
-  src/ui.jsx        # 取数 hooks、组件与格式化
+  src/pages/        # 今日 / 往期 / 阅读 / 详情 / 管线 / 数据 / 接入（MCP）
+  src/styles/       # 设计系统：base + shell + 各页作用域 CSS
+  src/ui.jsx        # 取数 hooks、共享组件与格式化
 deploy/             # systemd 单元 + install.sh
 docs/screenshots/   # README 截图
 ```
@@ -267,6 +408,9 @@ docs/screenshots/   # README 截图
 - **可逆的治理**：删除先软删并记录原因，超过宽限期才物理清理。
 - **免费的先算**：话题热度、新颖度、聚类提示这类能本地算的绝不用 LLM；embedding 表已废弃（词法更便宜且够用）。
 - **测试不需要外部依赖**：`backend/tests/` 覆盖配额窗口、词法、聚类、治理、调度等逻辑，直接 `pytest` 即可。
+- **管线按步骤拆开**：抓取按来源成批，分类/评分/聚类逐条进行；`GET /api/pipeline/board?limit=&status=all|pending|failed` 一次返回队列计数、最近一次分类运行与每条文章的四段状态，页面不再靠多个端点拼同一瞬间的图。
+- **一套逻辑两个入口**：MCP 工具不复制 SQL，直接复用 `radar/api.py` 的业务函数 —— 排序、可用性过滤、软删除语义在网页和 AI 客户端之间天然一致；协议层零新增依赖，服务器 `_vendor/` 不用重新打包。
+- **精读是可复核的，不是聊天记录**：报告由 schema 校验后缓存，正文、提示词或模型变化会让缓存变旧；检索来源与「这次精读的局限」跟着报告一起保存，界面只渲染真实返回过的链接。
 
 ## 许可
 

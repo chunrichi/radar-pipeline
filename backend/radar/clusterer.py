@@ -23,13 +23,25 @@ whose last_seen_at is recent or whose membership has changed.
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from sqlalchemy import text
 
-from .db import mysql_session, run_with_retry
+from .db import describe_exc, mysql_session, run_with_retry
 from . import clock
 from .config import settings
 from .schema import eligible as _eligible
+
+LOG = logging.getLogger(__name__)
+
+# Ceiling of `article_cluster_members.rank_in_cluster` and
+# `articles.cluster_rank` (SMALLINT UNSIGNED). A hint is whatever topic the
+# classifier emits, and a topic bucket can outgrow any fixed rank column —
+# `topic-vibe-coding` reached 128 members on 2026-11-27 and, against the old
+# signed TINYINT (max 127), every pass died with MySQL 1264. Ranks past the
+# ceiling collapse onto the last slot: only the head of a 65k-member "cluster"
+# ever needs a stable order.
+MAX_RANK = 65535
 
 
 def _has_v3_columns(s) -> set[str]:
@@ -90,7 +102,9 @@ def run_clusterer(min_members: int = 1, source: str | None = None,
     source: if given, only cluster hints whose members are from this source.
     limit: cap on the number of hints considered (top by recency). None = all.
 
-    Returns {"clusters_upserted", "members_updated"}.
+    Returns {"clusters_upserted", "members_updated"}, plus "errors" (count) and
+    "error_samples" when individual hints failed; a failed hint is logged and
+    skipped, never fatal to the pass.
     """
     with mysql_session() as s:
         cols = _has_v3_columns(s)
@@ -160,7 +174,8 @@ def run_clusterer(min_members: int = 1, source: str | None = None,
             s.execute(text("""
                 DELETE FROM article_cluster_members WHERE cluster_id = :c
             """), {"c": cluster_id})
-            for rank, r in enumerate(rows, start=1):
+            for position, r in enumerate(rows, start=1):
+                rank = min(position, MAX_RANK)
                 s.execute(text("""
                     INSERT INTO article_cluster_members
                         (cluster_id, article_id, rank_in_cluster)
@@ -174,9 +189,23 @@ def run_clusterer(min_members: int = 1, source: str | None = None,
                        "id": int(r.id)})
         return len(rows)
 
+    # One hint's failure must not strand the rest of the pass. `_upsert_hint`
+    # is a per-hint transaction, so a bad row rolls back only its own cluster —
+    # before this guard, one oversized group (the 1264 above) aborted the loop
+    # and left ~15k hints un-clustered for days while the failure inbox filled.
+    errors: list[dict] = []
     for hint, _count, max_pub in hints:
-        members_updated += run_with_retry(
-            lambda h=hint, m=max_pub: _upsert_hint(h, m))
-        upserted += 1
+        try:
+            members_updated += run_with_retry(
+                lambda h=hint, m=max_pub: _upsert_hint(h, m))
+            upserted += 1
+        except Exception as e:
+            message = describe_exc(e)
+            errors.append({"hint": hint, "error": message})
+            LOG.warning("clusterer: hint %r skipped: %s", hint, message)
 
-    return {"clusters_upserted": upserted, "members_updated": members_updated}
+    out: dict = {"clusters_upserted": upserted, "members_updated": members_updated}
+    if errors:
+        out["errors"] = len(errors)
+        out["error_samples"] = errors[:5]
+    return out

@@ -1,17 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 
 /**
- * Shared primitives for the world described in styles.css.
+ * Shared primitives for the rundown sheet described in styles/base.css.
  *
- * Everything that appears on more than one route lives here: the
- * section divider band (the signature move), the scale that sits at
- * its right end, the score block, the reading entry, and the states
- * that say "nothing here" or "this failed".
+ * Everything that appears on more than one route lives here: the page
+ * head, the section rule, the time rail, the cue-numbered segment,
+ * the audio player, the score meters and the states that say "nothing
+ * here" or "this failed".
  */
 
 /* ------------------------------------------------------------------ */
-/* data                                                                */
+/* data                                                               */
 /* ------------------------------------------------------------------ */
 
 /** Fetch a JSON endpoint, optionally re-polling it. */
@@ -25,15 +25,15 @@ export function useApi(path, { interval = 0 } = {}) {
     if (!path) return
     try {
       const r = await fetch(path)
-      // 把 status 留在 message 里，下游能据此把「故意 404（资源不存在）」
-      // 和真服务器故障分开显示。
+      // Keep the status in the message so a caller can tell a deliberate
+      // 404 (the resource is gone) from a real server failure.
       if (!r.ok) {
         let detail = ''
         try {
           const body = await r.json()
           detail = body?.detail?.code || body?.detail || body?.error || ''
         } catch {
-          /* body 不是 JSON，按纯文本处理 */
+          /* body is not JSON — fall back to the status line */
         }
         const msg = detail ? `HTTP ${r.status} · ${detail}` : `HTTP ${r.status}`
         throw Object.assign(new Error(msg), { status: r.status, detail })
@@ -60,7 +60,7 @@ export function useApi(path, { interval = 0 } = {}) {
   }, [load])
 
   useEffect(() => {
-    if (!interval) return
+    if (!interval) return undefined
     const t = setInterval(load, interval)
     return () => clearInterval(t)
   }, [load, interval])
@@ -69,17 +69,13 @@ export function useApi(path, { interval = 0 } = {}) {
 }
 
 /* ------------------------------------------------------------------ */
-/* irreversible actions                                                */
+/* irreversible actions                                               */
 /* ------------------------------------------------------------------ */
 
 /**
  * The Second Press, wired: a destructive action arms on the first press
- * and only executes on the second. Arming expires on its own, on blur and
- * on Escape, so a stray click can never become a deletion.
- *
- * `guard` ignores a second press that lands within a double-click's reach:
- * an impatient double-click must not read as confirmation. `actionRef`
- * keeps `press` stable when the caller passes a new closure each render.
+ * and only executes on the second. Arming expires by itself, on Escape
+ * and on blur, so a stray click can never become a deletion.
  */
 export function useArmedAction(action, { timeout = 4000, guard = 300 } = {}) {
   const [armed, setArmed] = useState(false)
@@ -111,7 +107,7 @@ export function useArmedAction(action, { timeout = 4000, guard = 300 } = {}) {
   useEffect(() => () => clearTimeout(timer.current), [])
 
   useEffect(() => {
-    if (!armed) return
+    if (!armed) return undefined
     const onKey = (e) => {
       if (e.key === 'Escape') disarm()
     }
@@ -123,25 +119,9 @@ export function useArmedAction(action, { timeout = 4000, guard = 300 } = {}) {
 }
 
 /* ------------------------------------------------------------------ */
-/* place                                                               */
+/* scroll memory                                                      */
 /* ------------------------------------------------------------------ */
 
-/**
- * Remember where the reader was. The list is long and it is left by opening
- * an entry; returning to the top loses the reader's place. Keyed by URL, so
- * each view keeps its own position, and only starts once the list has
- * actually rendered (an empty page is too short to scroll).
- *
- * Why the position is written *while scrolling*, not when the page unmounts:
- * a route change swaps in the next route's DOM first, and the browser clamps
- * `window.scrollY` to the (short) loading page before React runs the passive
- * unmount cleanup. The old implementation read the position there and always
- * saved `0` — the list really did come back to the top. The `scroll` event
- * fires while the list is still on screen, so its last value is the true one.
- *
- * The browser's own restoration is switched off for the same reason: it
- * fires before the SPA has grown the list back, so it can only clamp to 0.
- */
 const scrollMemory = new Map()
 
 function readScroll(key) {
@@ -175,10 +155,14 @@ if (typeof window !== 'undefined' && 'scrollRestoration' in window.history) {
   }
 }
 
+/**
+ * Remember where the reader was in a long list. Keyed by URL so each
+ * view keeps its own position; written while scrolling, because a route
+ * change swaps the DOM before an unmount cleanup can read the offset.
+ */
 export function useScrollMemory(key, ready = true) {
   const restored = useRef(false)
 
-  // A new key is a new place: allow exactly one restore for it.
   useEffect(() => {
     restored.current = false
   }, [key])
@@ -201,26 +185,16 @@ export function useScrollMemory(key, ready = true) {
       if (document.visibilityState === 'hidden') flush()
     }
     window.addEventListener('scroll', onScroll, { passive: true })
-    // A tab that is closed / backgrounded never gets an unmount: keep these
-    // two as the last chance to record the position (they still see the list
-    // in place, unlike a route-change cleanup).
     window.addEventListener('pagehide', flush)
     document.addEventListener('visibilitychange', onHide)
     return () => {
       window.removeEventListener('scroll', onScroll)
       window.removeEventListener('pagehide', flush)
       document.removeEventListener('visibilitychange', onHide)
-      // Deliberately no write here — the DOM may already be the next route.
       if (frame) cancelAnimationFrame(frame)
     }
   }, [key])
 
-  // Restore once the list is actually tall enough to hold the position: a
-  // short page would clamp the scroll and lose it again. Two frames let the
-  // commit land and the browser lay the rows out; a couple of later passes
-  // cover the shell's status requests, whose late reflow above the list would
-  // otherwise let the browser's scroll anchoring carry the reader away from
-  // the saved offset. Manual scrolling cancels the remaining passes.
   useEffect(() => {
     if (!ready || restored.current) return undefined
     restored.current = true
@@ -242,9 +216,7 @@ export function useScrollMemory(key, ready = true) {
       window.scrollTo(0, target)
     }
     requestAnimationFrame(() => requestAnimationFrame(apply))
-    for (const delay of [300, 900]) {
-      timers.push(setTimeout(apply, delay))
-    }
+    for (const delay of [300, 900]) timers.push(setTimeout(apply, delay))
     return () => {
       cancelled = true
       timers.forEach(clearTimeout)
@@ -257,7 +229,7 @@ export function useScrollMemory(key, ready = true) {
 }
 
 /* ------------------------------------------------------------------ */
-/* formatting                                                          */
+/* formatting                                                         */
 /* ------------------------------------------------------------------ */
 
 export const n = (v) => (v == null ? '—' : Number(v).toLocaleString('en-US'))
@@ -265,7 +237,6 @@ export const n = (v) => (v == null ? '—' : Number(v).toLocaleString('en-US'))
 /** A score as a whole percentage, or null when it was never measured. */
 export const pct = (v) => (v == null ? null : Math.round(Number(v) * 100))
 
-/** Quota kinds come from the classifier's error detection; say them in Chinese. */
 export const QUOTA_KIND = {
   '5h': '5 小时窗口',
   weekly: '周窗口',
@@ -273,11 +244,6 @@ export const QUOTA_KIND = {
   rate_limit: '短时限速',
 }
 
-/**
- * The curation reasons a row can carry in `delete_reason` (curation.py).
- * One map for the whole app: 任务 shows them in the cleanup panel and 统计
- * shows the same words over the same rows, so they cannot drift apart.
- */
 export const CURATION_REASON = {
   placeholder: '测试/占位行',
   llm_failed: '摘要就是错误信息',
@@ -287,10 +253,6 @@ export const CURATION_REASON = {
   manual: '手工标记',
 }
 
-/**
- * The five scored axes, in reading order, with the one set of labels the
- * whole app uses (条目、详情、统计). `key` is the MySQL column.
- */
 export const SCORE_ROWS = [
   { key: 'attention_score', label: '关注度' },
   { key: 'novelty_signal', label: '新颖度' },
@@ -299,11 +261,6 @@ export const SCORE_ROWS = [
   { key: 'usefulness', label: '实际可用' },
 ]
 
-/**
- * The 14-name category enum the classifier is asked for.
- * The corpus also carries historical drift, so this is a suggestion list,
- * not a constraint — the filter stays free text.
- */
 export const CATEGORY_ENUM = [
   'AI-Agent',
   'LLM-Foundation',
@@ -321,10 +278,6 @@ export const CATEGORY_ENUM = [
   'Other',
 ]
 
-/* ------------------------------------------------------------------ */
-/* time — everything the user sees is 北京时间 (Asia/Shanghai)          */
-/* ------------------------------------------------------------------ */
-
 export const TIME_ZONE = 'Asia/Shanghai'
 
 const toDate = (v) => {
@@ -336,47 +289,66 @@ const toDate = (v) => {
 const fmt = (opts) => new Intl.DateTimeFormat('zh-CN', { timeZone: TIME_ZONE, ...opts })
 
 const D_DAY = fmt({ year: 'numeric', month: '2-digit', day: '2-digit' })
-const D_SHORT = fmt({ month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
+const D_SHORT = fmt({
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+})
 const D_FULL = fmt({
-  year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', hour12: false,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
 })
 
-/** 2026-10-10 */
+/** 2026-10-28 */
 export const day = (v) => {
   const d = toDate(v)
   return d ? D_DAY.format(d).replace(/\//g, '-') : '—'
 }
 
-/** 10-10 22:49 */
+/** 10-28 22:49 */
 export const stamp = (v) => {
   const d = toDate(v)
   return d ? D_SHORT.format(d).replace(/\//g, '-') : '—'
 }
 
-/** 2026-10-10 22:49 */
+/** 2026-10-28 22:49 */
 export const full = (v) => {
   const d = toDate(v)
   return d ? D_FULL.format(d).replace(/\//g, '-') : '—'
 }
 
-/** 期刊 dateline 全站只有一种：2026-10-15。 */
-export function todayLabel() {
-  return day(new Date())
-}
-
-/** Now, in Beijing time, as 2026-10-10 22:49 — never the browser's own zone. */
+export const todayLabel = () => day(new Date())
 export const nowStamp = () => full(new Date())
 
+/** A timecode for the rail: HH:MM, Beijing time. */
+export const hhmm = (v) => {
+  const d = toDate(v)
+  if (!d) return '—'
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone: TIME_ZONE,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(d)
+}
+
+/** m:ss for audio durations and lengths. */
+export const clock = (seconds) => {
+  if (seconds == null || !Number.isFinite(seconds)) return '—'
+  const s = Math.max(0, Math.round(seconds))
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
 /**
- * URL for one briefing mp3, versioned by its generation time.
- *
- * The API serves the mp3 with `Cache-Control: max-age=3600`, and the date is
- * the only path component — so re-running a date (manual --force, or the
- * timer regenerating today's) would keep the browser on the stale bytes, and
- * a media element that gets a mismatched cached range gives
- * "MEDIA_ELEMENT_ERROR: Format error" with no server-side cause. Folding
- * `generated_at` into the query makes each build a distinct URL.
+ * URL for one briefing mp3, versioned by its generation time. The API
+ * serves the mp3 with a one-hour cache and the date is the only path
+ * component, so re-running a date would otherwise keep stale bytes.
  */
 export const briefingAudioSrc = (date, generatedAt) => {
   const base = `/api/briefing/audio?date=${date}`
@@ -385,19 +357,13 @@ export const briefingAudioSrc = (date, generatedAt) => {
 }
 
 /**
- * Glue a hard-wrapped CJK paragraph back into one sentence.
- *
- * The script comes out of the model wrapped at a fixed column, and CJK has
- * no spaces to fall back on: keeping the newlines verbatim would show a
- * paragraph chopped into ragged 34-character lines. A space is inserted
- * only when both sides are ASCII alphanumerics ("…with Claude" +
- * "Code…"), so a Chinese line joins seamlessly and an English word never
- * welds itself together.
+ * Glue a hard-wrapped CJK paragraph back into one sentence. A space is
+ * inserted only when both sides are ASCII alphanumerics, so Chinese
+ * joins seamlessly and an English word never welds itself together.
  */
 export const glueLines = (a, b) =>
   /[A-Za-z0-9]$/.test(a) && /^[A-Za-z0-9]/.test(b) ? `${a} ${b}` : a + b
 
-/** Re-flow a model-emitted script into readable paragraphs. */
 export const reflow = (text) =>
   (text || '')
     .split(/\n\s*\n/)
@@ -410,45 +376,45 @@ export const reflow = (text) =>
     )
     .filter(Boolean)
 
+/** Markdown headings leak into stored summaries; keep the prose. */
+export const stripMd = (s) =>
+  String(s || '')
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+/** One order of the visible list, carried to the detail page for 上一篇/下一篇. */
+export const readingPeers = (items) =>
+  (Array.isArray(items) ? items : [])
+    .filter((x) => x && x.id != null)
+    .map((x) => ({ id: x.id, title: x.title || '' }))
+
 /**
- * One stable id per browser, stored in localStorage. Shared by every
- * reading-related API call so the server can attribute views / stars to
- * "this device" without a login. Different tabs share it (good — the user
- * really is the same person), different browsers / private windows get
- * their own (acceptable — they look like different devices to the server).
- *
- * It must outlive the tab. Storing this in sessionStorage meant that
- * closing the page — or opening the app from a bookmark / home-screen
- * icon, which is how a phone browser usually comes back — minted a brand
- * new identity, and every earlier view and star instantly belonged to
- * nobody. 收藏 is the one signal the user sets on purpose, so losing it
- * read as "the star was never saved". The server contract in
- * backend/radar/signals.py has always said localStorage; this now matches.
- *
- * A tab-scoped value written by the previous build is adopted once, so an
- * already-open tab keeps its reading history across this change.
+ * One stable id per browser, stored in localStorage: the server
+ * attributes views and stars to this device without a login. It must
+ * outlive the tab, or stars appear to vanish when the phone reopens.
  */
 const SESSION_KEY = 'radar-session'
-let memorySession = ''   // fallback when storage is unavailable (private mode)
+let memorySession = ''
 
 export function getSessionId() {
   if (typeof window === 'undefined') return memorySession
   if (memorySession) return memorySession
-  const stored = storageGet('localStorage', SESSION_KEY)
-    || storageGet('sessionStorage', SESSION_KEY)
+  const stored =
+    storageGet('localStorage', SESSION_KEY) || storageGet('sessionStorage', SESSION_KEY)
   if (stored) {
     memorySession = stored
     storageSet('localStorage', SESSION_KEY, stored)
     return stored
   }
-  memorySession = (typeof crypto !== 'undefined' && crypto.randomUUID)
-    ? crypto.randomUUID()
-    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+  memorySession =
+    typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
   storageSet('localStorage', SESSION_KEY, memorySession)
   return memorySession
 }
 
-/** Storage that never throws — private mode and blocked cookies do. */
 function storageGet(kind, key) {
   try {
     return window[kind].getItem(key) || ''
@@ -466,85 +432,181 @@ function storageSet(kind, key, value) {
 }
 
 /* ------------------------------------------------------------------ */
-/* structure                                                           */
+/* structure                                                          */
 /* ------------------------------------------------------------------ */
 
 /**
- * The signature move: a full-bleed band naming a group and its count,
- * whose right end doubles as a ruled progress scale when there is
- * progress to show.
- *
- * scale = { value, total, label }  — label overrides the default
- * "done / total" readout, e.g. for a backlog.
+ * The page head: the title at display scale with nothing above it, the
+ * day's facts on the same baseline, and an optional mono meta line.
  */
-export function Divider({ name, count, scale, children }) {
+export function PageHead({ title, meta, facts, lede, actions }) {
   return (
-    <div className="divider">
-      <h2 className="divider-name">{name}</h2>
-      {count != null && <span className="divider-count">{count}</span>}
-      <span className="divider-spacer" />
-      {children}
-      {scale && <Scale {...scale} />}
-    </div>
-  )
-}
-
-/** The ruled scale at a band's right end. */
-export function Scale({ value, total, label }) {
-  const p = total > 0 ? Math.max(0, Math.min(100, (value / total) * 100)) : 0
-  return (
-    <span className="divider-scale">
-      <span
-        className="scale-track"
-        role="img"
-        aria-label={label ? label : `${value} / ${total}`}
-      >
-        <span className="scale-fill" style={{ width: `${p}%` }} />
-      </span>
-      <span className="scale-num">
-        {label || (
-          <>
-            {n(value)} <strong>已分类</strong> / {n(total)}
-          </>
-        )}
-      </span>
-    </span>
-  )
-}
-
-/**
- * A page heading carrying the day's facts on its baseline. Phone-lean
- * reading routes (阅读/早报) hide the facts and lede under 760px so the
- * first entry reaches the first screen — the facts stay in the DOM and
- * keep being read by screen readers via CSS hiding only.
- */
-export function PageHead({ title, facts, lede, phoneLean }) {
-  return (
-    <header className={phoneLean ? 'page-lean' : undefined}>
-      <div className="page-head">
-        <h1 className="page-title">{title}</h1>
-        {facts && facts.length > 0 && (
-          <div className="page-facts">
-            {facts.map((f, i) => (
-              <span key={i}>
-                {f.label} <b>{f.value}</b>
-              </span>
-            ))}
-          </div>
-        )}
+    <header className="page-head">
+      <div>
+        <h1 className="page-title display">{title}</h1>
+        {meta && <div className="page-meta">{meta}</div>}
+        {lede && <p className="page-lede">{lede}</p>}
       </div>
-      {lede && <p className="page-lede">{lede}</p>}
+      {facts && facts.length > 0 && (
+        <div className="page-facts">
+          {facts.map((f, i) => (
+            <span key={i} className={f.alert ? 'alert' : undefined}>
+              {f.label} <b>{f.value}</b>
+            </span>
+          ))}
+        </div>
+      )}
+      {actions && <div className="page-head-actions">{actions}</div>}
     </header>
   )
 }
 
+/**
+ * A section opened by a single measured rule. The heading is the
+ * section's name at broadcast-label size, with its count and any
+ * right-hand tools on the same baseline.
+ */
+export function Section({ title, count, tools, children, note, className }) {
+  return (
+    <section className={`section${className ? ` ${className}` : ''}`}>
+      <div className="section-head">
+        <h2 className="section-title">{title}</h2>
+        {count != null && <span className="section-count">{count}</span>}
+        <span className="section-spacer" />
+        {tools}
+      </div>
+      <div className="section-body">{children}</div>
+      {note && <p className="section-note">{note}</p>}
+    </section>
+  )
+}
+
+/** A stat: one large number with its mono label. */
+export function Stat({ value, label, note, alert }) {
+  return (
+    <div className="stat">
+      <span className="stat-value display" data-state={alert ? 'alert' : undefined}>
+        {value}
+      </span>
+      <span className="stat-label">{label}</span>
+      {note && <span className="stat-note">{note}</span>}
+    </div>
+  )
+}
+
 /* ------------------------------------------------------------------ */
-/* scores                                                              */
+/* the time rail                                                      */
 /* ------------------------------------------------------------------ */
 
 /**
- * The five scores, always five rows. A score that was never measured
- * says 未评估 and draws no bar — it never renders as a zero.
+ * The signature move: a hairline time axis with marked moments.
+ * state = past | live | now | due | next
+ *
+ * orientation="row" lays the same marks left-to-right on one horizontal
+ * axis — the shift's beats read as a rundown rather than a stack. The
+ * grammar (7px dots, hollow now ring, mono time) is identical on both.
+ */
+export function Rail({ marks, label, orientation = 'column' }) {
+  return (
+    <div
+      className="rail"
+      data-orientation={orientation === 'row' ? 'row' : undefined}
+      role="list"
+      aria-label={label || '时间轴'}
+    >
+      {marks.map((m, i) => (
+        <div className="rail-mark" data-state={m.state} role="listitem" key={i}>
+          <div className="rail-time">{m.time}</div>
+          <div className="rail-note">
+            {m.title}
+            {m.note && <span className="muted"> · {m.note}</span>}
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* audio player                                                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The day's briefing, played from the page rather than inside a browser
+ * chrome: one red play square, the timecode, a hairline track with the
+ * playhead, and the transcript link. Duration comes from the audio
+ * itself once metadata loads; the row shows "—" until then, never a
+ * fabricated estimate.
+ */
+export function AudioPlayer({ src, label = '播放', note }) {
+  const audioRef = useRef(null)
+  const [playing, setPlaying] = useState(false)
+  const [elapsed, setElapsed] = useState(0)
+  const [duration, setDuration] = useState(null)
+  const [failed, setFailed] = useState(false)
+
+  const toggle = () => {
+    const el = audioRef.current
+    if (!el) return
+    if (el.paused) {
+      el.play().catch(() => setFailed(true))
+    } else {
+      el.pause()
+    }
+  }
+
+  const progress = duration ? Math.min(100, (elapsed / duration) * 100) : 0
+
+  return (
+    <div className="player">
+      <audio
+        ref={audioRef}
+        src={src}
+        preload="metadata"
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => {
+          setPlaying(false)
+          setElapsed(0)
+        }}
+        onTimeUpdate={(e) => setElapsed(e.currentTarget.currentTime || 0)}
+        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || null)}
+        onError={() => setFailed(true)}
+      />
+      <button
+        type="button"
+        className="player-btn"
+        onClick={toggle}
+        aria-label={playing ? '暂停' : label}
+        disabled={failed}
+      >
+        <Icon name={playing ? 'pause' : 'play'} size={12} />
+      </button>
+      <span className="player-time num">
+        {playing || elapsed > 0 ? (
+          <>
+            {clock(elapsed)}
+            <span className="player-total"> / {clock(duration)}</span>
+          </>
+        ) : (
+          clock(duration)
+        )}
+      </span>
+      <span className="player-track" aria-hidden="true">
+        <span className="player-fill" style={{ width: `${progress}%` }} />
+      </span>
+      <span className="player-note">{failed ? '音频不可用' : note}</span>
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* scores                                                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The five axes, always five rows. A score that was never measured
+ * says 未评估 and draws no bar — never a zero.
  */
 export function Scores({ article }) {
   return (
@@ -572,43 +634,44 @@ export function Scores({ article }) {
   )
 }
 
+/** A single recommendation meter used under a segment. */
+export function Meter({ value, label = '推荐度' }) {
+  const p = pct(value)
+  return (
+    <div className="meter">
+      <span className="meter-track" role="img" aria-label={`${label} ${p == null ? '未评估' : p}`}>
+        <span
+          className="meter-fill"
+          data-empty={p == null}
+          style={{ width: p == null ? 0 : `${p}%` }}
+        />
+      </span>
+    </div>
+  )
+}
+
 /* ------------------------------------------------------------------ */
-/* entries                                                             */
+/* the segment — one cue on the rundown                               */
 /* ------------------------------------------------------------------ */
 
 /**
- * The ordered neighbours of one entry, in the shape a detail page needs to
- * flip through the list it came from. Titles ride along so the pager can say
- * 「下一篇：《…》」 without a second request; ids alone would have made every
- * flip fetch the neighbour just to label a button.
+ * One cue: mono index, source line, title, summary, tags, and the
+ * recommendation meter. The same component on 今日, 阅读 and 往期 so an
+ * article cannot look like two different things depending on where it
+ * was met. Links into 阅读's detail route.
  */
-export const readingPeers = (items) =>
-  (Array.isArray(items) ? items : [])
-    .filter((x) => x && x.id != null)
-    .map((x) => ({ id: x.id, title: x.title || '' }))
-
-/**
- * One reading entry: number, source line, title, summary, audience,
- * and a recommendation strip. Used by 阅读, 全局状态 and 今日早报 so
- * an article looks the same wherever it is met.
- *
- * `peers` is the whole *visible* list this entry belongs to, in order. It is
- * carried in router state (not the URL) so the detail page can offer
- * 上一篇/下一篇: reading is a loop, and every trip back to the list to find the
- * next row breaks it. Omitted when a list has nothing to flip between.
- */
-export function Entry({ article: a, index, showSummary = true, peers, peersLabel }) {
+export function Segment({ article: a, index, showSummary = true, peers, peersLabel, showMeter = true }) {
   const rec = pct(a.recommendation)
   const attn = pct(a.attention_score)
   const audience = Array.isArray(a.audience_tags) ? a.audience_tags.slice(0, 3) : []
-  const body = a.summary_zh || a.summary
+  const body = stripMd(a.summary_zh || a.summary)
   const loc = useLocation()
-  // Read state arrives on every list/feed/search response when the caller
-  // passed a session id. Absent keys are treated as "unknown" rather than
-  // "unread" — a server that ignored the session should not dim its results.
+
+  // Read state arrives on every list response when the caller passed a
+  // session id. Absent keys mean "unknown", not "unread".
   const hasState = 'viewed' in a || 'starred' in a
-  const viewed = hasState && a.viewed
-  const starred = hasState && a.starred
+  const viewed = hasState && a.viewed === true
+  const starred = hasState && a.starred === true
 
   const linkState = { from: loc.pathname + loc.search }
   if (Array.isArray(peers) && peers.length > 1) {
@@ -618,88 +681,50 @@ export function Entry({ article: a, index, showSummary = true, peers, peersLabel
 
   return (
     <Link
-      to={`/articles/${a.id}`}
+      to={`/reading/${a.id}`}
       state={linkState}
-      className="entry"
+      className="seg"
+      data-live={starred ? 'true' : undefined}
       data-read={viewed || undefined}
     >
-      <div className="entry-num num">{String(index).padStart(2, '0')}</div>
-      <div className="entry-body">
-        <div className="entry-micro">
-          <span className="src">{a.source}</span>
-          {a.category && <Pill kind="cat">{a.category}</Pill>}
+      <span className="seg-cue">{String(index).padStart(2, '0')}</span>
+      <span className="seg-body">
+        <span className="seg-micro">
+          <span>{a.source}</span>
+          {a.category && <span className="tag tag-plain">{a.category}</span>}
           <span>{day(a.pub_date)}</span>
-          {starred && (
-            <span className="entry-flag entry-flag-star" title="已收藏">
-              <Icon name="star" /> 已收藏
-            </span>
-          )}
-          {viewed && (
-            <span className="entry-flag entry-flag-read" title="已在本设备打开过">
-              已读
-            </span>
-          )}
-        </div>
-
-        <h3 className="entry-title">{a.title}</h3>
-
-        {showSummary && body && <p className="entry-summary">{stripMd(body)}</p>}
-
+          {starred && <span className="seg-state" data-state="hot">收藏</span>}
+          {viewed && <span className="seg-state" data-state="read">已读</span>}
+        </span>
+        <h3 className="seg-title">{a.title}</h3>
+        {showSummary && body && <p className="seg-summary">{body}</p>}
         {audience.length > 0 && (
-          <div className="entry-meta">
+          <span className="seg-micro" style={{ marginTop: 6 }}>
             {audience.map((t) => (
-              <Pill key={t} kind="audience">
+              <span key={t} className="tag">
                 给 {t}
-              </Pill>
-            ))}
-          </div>
-        )}
-
-        <div className="entry-meta">
-          <span>
-            关注度{' '}
-            {attn == null ? (
-              <span className="absent">
-                未评估
-                <span className="sr-only">（关注度还没有评估过这一条）</span>
               </span>
-            ) : (
-              attn
-            )}
+            ))}
           </span>
-          {a.cluster_hint && <span title="同话题标识">同话题 {a.cluster_hint}</span>}
-        </div>
-
-        <div className="attn" data-empty={rec == null} title={rec == null ? '未评分' : `推荐度 ${rec}`}>
-          <span style={{ width: rec == null ? 0 : `${rec}%` }} />
-        </div>
-        <div className="attn-legend">
-          <span>推荐度</span>
-          <span>{rec == null ? '未评估' : `${rec} / 100`}</span>
-        </div>
-      </div>
+        )}
+        <span className="seg-foot">
+          <span>
+            关注度 {attn == null ? <span className="muted">未评估</span> : attn}
+          </span>
+          {a.cluster_hint && <span>同话题 {a.cluster_hint}</span>}
+          {rec != null && <span className="right">推荐 {rec}</span>}
+        </span>
+        {showMeter && <Meter value={a.recommendation} />}
+      </span>
+      <span className="seg-state">{a.score_state || ''}</span>
     </Link>
   )
 }
 
-/** Markdown headings leak into the stored summaries; keep the prose. */
-function stripMd(s) {
-  return String(s).replace(/^#{1,6}\s*/gm, '').replace(/\s+/g, ' ').trim()
-}
-
-export function Pill({ kind = 'cat', children, ...rest }) {
-  return (
-    <span className={`pill pill-${kind}`} {...rest}>
-      {children}
-    </span>
-  )
-}
-
 /* ------------------------------------------------------------------ */
-/* states                                                              */
+/* states                                                             */
 /* ------------------------------------------------------------------ */
 
-/** Absence, said plainly, with the one action that would fill it. */
 export function Empty({ children, hint }) {
   return (
     <div className="state">
@@ -716,7 +741,7 @@ export function Failed({ what, error, onRetry }) {
       {onRetry && (
         <>
           {' '}
-          <button className="quiet ml-8" onClick={onRetry}>
+          <button type="button" className="linklike" onClick={onRetry}>
             重试
           </button>
         </>
@@ -730,28 +755,102 @@ export function Loading({ children = '读取中…' }) {
 }
 
 /* ------------------------------------------------------------------ */
-/* icons — drawn, never a glyph from a font                            */
+/* icons — drawn, one stroke, never a glyph from a font               */
 /* ------------------------------------------------------------------ */
 
+const ICON_PATHS = {
+  play: <path d="M5 3.2v9.6L12.2 8z" fill="currentColor" stroke="none" />,
+  pause: <path d="M5 3.5v9M11 3.5v9" />,
+  star: (
+    <path d="M8 2.7l1.6 3.3 3.6.5-2.6 2.6.6 3.7L8 11.1l-3.2 1.7.6-3.7L2.8 6.5l3.6-.5z" />
+  ),
+  external: <path d="M6.5 3.5H3.5v9h9V9.5M9 2.5h4.5V7M13.5 2.5L7.5 8.5" />,
+  chevron: <path d="M6 3.5L10.5 8 6 12.5" />,
+  down: <path d="M3.5 6L8 10.5 12.5 6" />,
+  refresh: (
+    <>
+      <path d="M13 8a5 5 0 1 1-1.6-3.7" />
+      <path d="M13 2.8v2.9h-2.9" />
+    </>
+  ),
+  alert: (
+    <>
+      <path d="M8 2.8v6.4" />
+      <path d="M8 12.4v.4" />
+    </>
+  ),
+  check: <path d="M3 8.2l3.2 3.2L13 4.6" />,
+  x: <path d="M4 4l8 8M12 4l-8 8" />,
+  /* 精读: corner marks over a line — "read this page closely". */
+  scan: (
+    <>
+      <path d="M2.5 5.5V3.5h2M11.5 2.5h2v2M13.5 10.5v2h-2M5 13.5H3.5v-2" />
+      <path d="M4.5 8h7" />
+    </>
+  ),
+}
+
 export function Icon({ name, size = 14 }) {
-  const common = {
-    width: size,
-    height: size,
-    viewBox: '0 0 16 16',
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeWidth: 1.5,
-    strokeLinecap: 'round',
-    strokeLinejoin: 'round',
-    'aria-hidden': true,
-    focusable: false,
-  }
-  if (name === 'star') {
-    return (
-      <svg {...common}>
-        <path d="M8 2.5l1.7 3.6 3.8.5-2.8 2.7.7 3.9L8 11.4 4.6 13.2l.7-3.9L2.5 6.6l3.8-.5z" />
-      </svg>
-    )
-  }
-  return null
+  const path = ICON_PATHS[name]
+  if (!path) return null
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      {path}
+    </svg>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* clipboard                                                          */
+/* ------------------------------------------------------------------ */
+
+/** Copy text with a short "copied" confirmation owned by the caller. */
+export function useCopy(timeout = 1800) {
+  const [copied, setCopied] = useState('')
+  const timer = useRef(null)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const copy = useCallback(
+    async (text, key = 'default') => {
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text)
+        } else {
+          const ta = document.createElement('textarea')
+          ta.value = text
+          ta.setAttribute('readonly', '')
+          ta.style.position = 'fixed'
+          ta.style.opacity = '0'
+          document.body.appendChild(ta)
+          ta.select()
+          document.execCommand('copy')
+          document.body.removeChild(ta)
+        }
+        setCopied(key)
+        clearTimeout(timer.current)
+        timer.current = setTimeout(() => setCopied(''), timeout)
+        return true
+      } catch {
+        setCopied('')
+        return false
+      }
+    },
+    [timeout],
+  )
+  return { copied, copy }
+}
+
+/** A stable memo of a session id for a page. */
+export function useSession() {
+  return useMemo(() => getSessionId(), [])
 }

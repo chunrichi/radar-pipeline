@@ -1,0 +1,987 @@
+/* ===========================================================
+   阅读 — the archive, and one entry read as a page.
+
+   The archive is a programme: six views, a filter rail, then the
+   cue-numbered entries on one section rule. The detail page is the
+   reading surface: display title, mono dateline, abstract, scores,
+   the model's classification decision, and the raw source folded
+   away behind a disclosure. Page-scoped classes only — the shared
+   base.css and shell.css stay untouched.
+   =========================================================== */
+
+/* ------- the page layout ------------------------------------------- */
+
+.reading-page .page-lede {
+  max-width: 60ch;
+}
+
+.reading-layout {
+  display: flex;
+  flex-direction: column;
+  margin-top: 26px;
+}
+
+/* Phone/tablet: the rail unwraps into the page flow so the filter sheet can
+   sit right under the tabs and the topic index can follow the programme. */
+.reading-rail {
+  display: contents;
+}
+.reading-bar {
+  order: 0;
+}
+.reading-filters {
+  order: 1;
+}
+.reading-feed {
+  order: 2;
+}
+.reading-topics {
+  order: 3;
+}
+
+.reading-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 24px;
+  border-bottom: 1.5px solid var(--rule);
+}
+
+.reading-bar .tabs {
+  flex: 1;
+  min-width: 0;
+  border-bottom: 0;
+}
+
+.reading-bar-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding-bottom: 9px;
+}
+
+.reading-quick {
+  white-space: nowrap;
+}
+
+.reading-filter-toggle {
+  display: none;
+  flex: none;
+}
+
+.reading-filter-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  margin-left: -2px;
+  padding: 0 4px;
+  background: var(--ink);
+  color: var(--on-ink);
+  font: 500 10px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.reading-filter-toggle:hover .reading-filter-count {
+  background: var(--on-ink);
+  color: var(--ink);
+}
+
+/* desktop: the filters and the topic index sit on the right rail, the
+   programme keeps a reading measure on the left */
+@media (min-width: 1081px) {
+  .reading-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 860px) minmax(240px, 300px);
+    grid-template-rows: auto auto;
+    grid-template-areas:
+      "bar bar"
+      "feed rail";
+    column-gap: 48px;
+    justify-content: space-between;
+    align-items: start;
+  }
+  .reading-bar {
+    grid-area: bar;
+  }
+  .reading-feed {
+    grid-area: feed;
+    min-width: 0;
+  }
+  .reading-rail {
+    grid-area: rail;
+    display: block;
+    min-width: 0;
+  }
+}
+
+/* stacked under 1080: filters fold behind «筛选» on top, topic list last */
+@media (max-width: 1080px) {
+  .reading-filter-toggle {
+    display: inline-flex;
+  }
+  .reading-filters {
+    display: none;
+  }
+  .reading-filters[data-open="true"] {
+    display: block;
+  }
+  .reading-feed,
+  .reading-filters,
+  .reading-topics {
+    max-width: 860px;
+  }
+}
+
+/* ------- the filters ----------------------------------------------- */
+
+.reading-filter-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 14px;
+}
+
+.reading-filters .input,
+.reading-filters .select {
+  width: 100%;
+}
+
+.reading-search-wrap {
+  position: relative;
+}
+
+.reading-search-wrap .input {
+  padding-right: 34px;
+}
+
+/* the native search clear bubble is not square; use our own */
+.reading-search-wrap .input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.reading-search-clear {
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  background: none;
+  color: var(--ink-3);
+  font: 400 16px/1 var(--ui);
+  cursor: pointer;
+}
+.reading-search-clear:hover {
+  color: var(--signal-ink);
+}
+
+.reading-toggles {
+  display: flex;
+  width: 100%;
+}
+.reading-toggle {
+  flex: 1;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--rule-2);
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 12px/1 var(--ui);
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.reading-toggle + .reading-toggle {
+  border-left: 0;
+}
+.reading-toggle:hover {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+.reading-toggle[aria-pressed="true"] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--on-ink);
+}
+
+@media (max-width: 760px) {
+  .reading-toggle {
+    height: auto;
+    min-height: 44px;
+  }
+  .reading-search-clear {
+    width: 44px;
+    height: 44px;
+    right: 0;
+  }
+  .reading-search-wrap .input {
+    padding-right: 44px;
+  }
+}
+
+/* on the tablet the filter sheet uses two columns instead of one long stack */
+@media (min-width: 761px) and (max-width: 1080px) {
+  .reading-filter-body {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 16px;
+  }
+  .reading-filter-search {
+    grid-column: 1 / -1;
+  }
+}
+
+/* ------- the topic index on the rail ------------------------------- */
+
+.reading-rail-link {
+  font: 500 10.5px/1.5 var(--mono);
+  letter-spacing: 0.06em;
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+.reading-rail-link:hover {
+  color: var(--signal-ink);
+}
+
+.reading-note {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--rule);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--ink-3);
+}
+
+.reading-cluster-mini li {
+  border-bottom: 1px solid var(--rule);
+}
+.reading-cluster-mini a {
+  display: block;
+  padding: 10px 0 11px;
+}
+.reading-cluster-mini a:hover .reading-cluster-mini-title {
+  color: var(--signal-ink);
+}
+.reading-cluster-mini-label {
+  display: block;
+  overflow: hidden;
+  font: 10px/1.5 var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.reading-cluster-mini-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-top: 3px;
+  font: 600 13px/1.5 var(--display);
+  letter-spacing: -0.005em;
+}
+.reading-cluster-mini-meta {
+  display: block;
+  margin-top: 4px;
+  font: 10px/1.5 var(--mono);
+  letter-spacing: 0.03em;
+  color: var(--ink-3);
+}
+
+/* ------- search context above the results -------------------------- */
+
+.reading-search-terms {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 11px 0 1px;
+  font: 10px/1.6 var(--mono);
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+}
+.reading-search-k {
+  margin-right: 2px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.reading-search-rewrite {
+  padding: 8px 0 1px;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--ink-2);
+}
+.reading-search-rewrite b {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* ------- 同话题 as a view ------------------------------------------ */
+
+.reading-cluster-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  column-gap: 16px;
+  align-items: start;
+  padding: 13px 0 14px;
+  border-bottom: 1px solid var(--rule);
+  color: var(--ink);
+  transition: background-color 0.1s linear;
+}
+.reading-cluster-row:hover {
+  background: rgba(22, 22, 26, 0.035);
+}
+.reading-cluster-row:hover .reading-cluster-name {
+  color: var(--signal-ink);
+}
+.reading-cluster-cue {
+  padding-top: 2px;
+  font: 500 11px/1.5 var(--mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+}
+.reading-cluster-cue::before {
+  content: "";
+  display: block;
+  width: 14px;
+  height: 2px;
+  margin-bottom: 7px;
+  background: var(--rule-2);
+}
+.reading-cluster-body {
+  min-width: 0;
+}
+.reading-cluster-micro {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  font: 10px/1.5 var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.reading-cluster-name {
+  display: block;
+  margin-top: 5px;
+  font: 600 17px/1.38 var(--display);
+  letter-spacing: -0.005em;
+  overflow-wrap: anywhere;
+}
+.reading-cluster-best {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-top: 5px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--ink-2);
+}
+.reading-cluster-fact {
+  padding-top: 2px;
+  font: 500 10.5px/1.5 var(--mono);
+  letter-spacing: 0.06em;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+/* the recommendation reads as a log level, not a progress bar: one short
+   level line at the right edge, just under the foot row */
+.reading-feed .seg .meter {
+  width: 120px;
+  height: 12px;
+  margin: 3px 0 0 auto;
+}
+.reading-feed .seg .meter-track {
+  background: var(--rule);
+}
+.reading-feed .seg .meter-fill {
+  top: -1px;
+  height: 3px;
+  background: var(--ink-2);
+}
+
+/* ------- the end of the programme ---------------------------------- */
+
+.reading-more {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 18px 0 0;
+}
+.reading-more-count {
+  font: 11px/1.5 var(--mono);
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.reading-list-end {
+  padding: 18px 0 0;
+  font: 11px/1.6 var(--mono);
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+}
+
+@media (max-width: 760px) {
+  .reading-layout {
+    margin-top: 18px;
+  }
+  .reading-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+  }
+  .reading-bar .tabs {
+    width: 100%;
+  }
+  .reading-tabs {
+    gap: 16px;
+  }
+  .reading-bar .tab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    padding-left: 2px;
+    padding-right: 2px;
+  }
+  .reading-rail-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .reading-bar-tools {
+    justify-content: space-between;
+    padding: 8px 0 10px;
+  }
+  .reading-quick {
+    height: 44px;
+    min-height: 44px;
+    padding: 0 12px;
+  }
+  .reading-cluster-row {
+    grid-template-columns: 30px minmax(0, 1fr);
+    column-gap: 12px;
+  }
+  .reading-cluster-fact {
+    grid-column: 2;
+    margin-top: 5px;
+    padding-top: 0;
+  }
+  .reading-cluster-name {
+    font-size: 16px;
+  }
+  .reading-cluster-cue::before {
+    width: 10px;
+    margin-bottom: 6px;
+  }
+}
+
+/* ===========================================================
+   /reading/:id — the reading page
+   =========================================================== */
+
+.reading-detail-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.reading-back {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  font-size: 12px;
+  color: var(--ink-2);
+  text-decoration: none;
+  /* .linklike carries the signal-ink hover; the back link stays quiet */
+}
+.reading-back:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.reading-pager {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.reading-pager-step {
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--rule-2);
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 11px/1 var(--ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.reading-pager-step:hover:not([disabled]) {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--on-ink);
+}
+.reading-pager-step[disabled] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.reading-pager-pos {
+  padding: 0 8px;
+  font: 500 10.5px/1 var(--mono);
+  letter-spacing: 0.06em;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.reading-entry {
+  min-width: 0;
+}
+
+.reading-head {
+  padding: 26px 0 20px;
+  border-bottom: 1.5px solid var(--rule-2);
+}
+
+.reading-dateline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  font: 10.5px/1.6 var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.reading-dateline-source {
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: var(--ink);
+}
+.reading-dateline .tag {
+  text-transform: none;
+  letter-spacing: 0.04em;
+}
+.reading-dateline-cluster {
+  letter-spacing: 0.02em;
+}
+.reading-absent {
+  color: var(--ink-3);
+}
+
+.reading-title {
+  margin-top: 14px;
+  font: 700 40px/1.14 var(--display);
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+.reading-title a:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-decoration-thickness: 1.5px;
+}
+
+.reading-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 18px;
+}
+.reading-external {
+  gap: 7px;
+}
+.reading-star[aria-pressed="true"] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--on-ink);
+}
+.reading-star[aria-pressed="true"]:hover {
+  background: var(--signal);
+  border-color: var(--signal);
+  color: #fff;
+}
+.reading-star-note {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--signal-ink);
+}
+
+.reading-meta {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-top: 16px;
+  font: 10.5px/1.6 var(--mono);
+  letter-spacing: 0.03em;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.reading-meta > span:not(:last-child)::after {
+  content: "·";
+  margin-left: 8px;
+  color: var(--rule-2);
+}
+
+.reading-abstract {
+  margin-top: 26px;
+  max-width: 72ch;
+  font-size: 16px;
+  line-height: 1.75;
+  color: var(--ink);
+}
+
+.reading-extract {
+  margin-top: 12px;
+  padding: 4px 0 6px;
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12.5px/1.75 var(--ui);
+  color: var(--ink-2);
+}
+
+/* the classification decision: candidate, its confidence, and red only for
+   the category that is actually on air */
+.reading-audience {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 14px 0 2px;
+}
+.reading-audience-label {
+  margin-right: 4px;
+  font: 500 10.5px/1.6 var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.reading-choices {
+  margin-top: 14px;
+}
+.reading-choice {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr) 52px;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 0;
+  border-top: 1px solid var(--rule);
+}
+.reading-choice:last-child {
+  border-bottom: 1px solid var(--rule);
+}
+.reading-choice-label {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.reading-choice-track {
+  position: relative;
+  height: 2px;
+  background: var(--rule);
+}
+.reading-choice-fill {
+  position: absolute;
+  left: 0;
+  top: -2px;
+  height: 6px;
+  background: var(--ink);
+}
+.reading-choice-fill[data-empty="true"] {
+  display: none;
+}
+.reading-choice[data-current] .reading-choice-fill {
+  background: var(--signal);
+}
+.reading-choice-num {
+  text-align: right;
+  font: 500 11px/1.4 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.reading-choice-num[data-empty="true"] {
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+/* ------- other versions / other articles --------------------------- */
+
+.reading-related {
+  display: block;
+  padding: 11px 0 12px;
+  border-bottom: 1px solid var(--rule);
+}
+.reading-related:hover .reading-related-title {
+  color: var(--signal-ink);
+}
+.reading-related-title {
+  display: block;
+  font: 600 15px/1.45 var(--display);
+  letter-spacing: -0.005em;
+  overflow-wrap: anywhere;
+}
+.reading-related-meta {
+  display: block;
+  margin-top: 4px;
+  font: 10px/1.6 var(--mono);
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+}
+
+/* ------- the raw source, folded away ------------------------------- */
+
+.reading-source {
+  margin-top: 38px;
+  border-top: 1.5px solid var(--ink);
+  border-bottom: 1px solid var(--rule);
+}
+.reading-source summary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 13px 0;
+  list-style: none;
+  font: 600 12px/1.4 var(--ui);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.reading-source summary::-webkit-details-marker {
+  display: none;
+}
+.reading-source summary:hover .reading-source-title {
+  color: var(--signal-ink);
+}
+.reading-source-size {
+  margin-left: auto;
+  font: 400 10px/1.5 var(--mono);
+  letter-spacing: 0.04em;
+  text-transform: none;
+  color: var(--ink-3);
+}
+.reading-source-hint {
+  font: 500 10.5px/1.5 var(--mono);
+  letter-spacing: 0.04em;
+  text-transform: none;
+  color: var(--ink-3);
+}
+.reading-source-open {
+  display: none;
+}
+.reading-source[open] .reading-source-closed {
+  display: none;
+}
+.reading-source[open] .reading-source-open {
+  display: inline;
+}
+.reading-source-text {
+  margin: 0;
+  padding: 2px 0 26px;
+  max-height: 560px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12.5px/1.8 var(--mono);
+  color: var(--ink-2);
+}
+
+/* ------- the foot: continue reading -------------------------------- */
+
+.reading-continue {
+  margin-top: 44px;
+  padding-top: 14px;
+  border-top: 1.5px solid var(--ink);
+}
+.reading-continue-pos {
+  font: 10.5px/1.6 var(--mono);
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.reading-continue-steps {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+  margin-top: 12px;
+}
+.reading-continue-step {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 12px 0;
+  border: 0;
+  border-top: 1px solid var(--rule);
+  background: none;
+  text-align: left;
+  color: var(--ink);
+  cursor: pointer;
+}
+.reading-continue-step:hover:not([disabled]) .reading-continue-title {
+  color: var(--signal-ink);
+}
+.reading-continue-step[disabled] {
+  color: var(--ink-3);
+  cursor: not-allowed;
+}
+.reading-continue-next {
+  align-items: flex-end;
+  text-align: right;
+}
+.reading-continue-dir {
+  font: 500 10px/1.5 var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.reading-continue-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font: 600 13.5px/1.5 var(--display);
+  overflow-wrap: anywhere;
+}
+
+.reading-tail {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 32px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rule);
+}
+.reading-tail-note {
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--ink-3);
+}
+
+/* ------- the article that is gone ---------------------------------- */
+
+.reading-gone {
+  padding: 64px 0 24px;
+}
+.reading-gone-code {
+  font: 500 10.5px/1.5 var(--mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.reading-gone-title {
+  margin-top: 14px;
+  font: 700 38px/1.15 var(--display);
+  letter-spacing: -0.02em;
+}
+.reading-gone-note {
+  margin-top: 10px;
+  max-width: 60ch;
+  font-size: 13.5px;
+  line-height: 1.75;
+  color: var(--ink-2);
+}
+.reading-gone-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 22px;
+}
+
+/* ------- phone ----------------------------------------------------- */
+
+@media (max-width: 760px) {
+  .reading-detail-bar {
+    padding-bottom: 8px;
+  }
+  .reading-back {
+    min-height: 44px;
+  }
+  .reading-pager-step {
+    min-height: 44px;
+    height: auto;
+    padding: 0 10px;
+  }
+  .reading-head {
+    padding-top: 20px;
+  }
+  .reading-title {
+    font-size: 28px;
+    line-height: 1.22;
+  }
+  .reading-meta {
+    font-size: 10px;
+  }
+  .reading-abstract {
+    margin-top: 22px;
+  }
+  .reading-choice {
+    grid-template-columns: 104px minmax(0, 1fr) 46px;
+    gap: 8px;
+  }
+  .reading-choice-label {
+    font-size: 11px;
+  }
+  .reading-extract {
+    font-size: 12px;
+  }
+  .reading-source {
+    margin-top: 32px;
+  }
+  .reading-source summary {
+    min-height: 44px;
+    align-items: center;
+    letter-spacing: 0.1em;
+  }
+  .reading-source-text {
+    font-size: 11.5px;
+    line-height: 1.75;
+  }
+  .reading-continue {
+    margin-top: 34px;
+  }
+  .reading-continue-steps {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .reading-continue-next {
+    align-items: flex-start;
+    text-align: left;
+  }
+  .reading-gone {
+    padding-top: 40px;
+  }
+  .reading-gone-title {
+    font-size: 28px;
+  }
+  .reading-gone-actions .btn {
+    min-height: 44px;
+  }
+}

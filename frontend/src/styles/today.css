@@ -1,0 +1,348 @@
+/* 今日播出单 — the day's programme: player, segments, rail, safety. */
+
+.today-hero {
+  margin-top: 22px;
+  padding-bottom: 22px;
+  border-bottom: 1.5px solid var(--rule-2);
+}
+
+.today-player-row {
+  display: flex;
+  align-items: center;
+  gap: 24px 40px;
+  flex-wrap: wrap;
+}
+.today-player-row .today-programme {
+  flex: 1 1 520px;
+  min-width: 0;
+}
+.today-audio-state {
+  padding: 10px 0;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.today-programme-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-left: auto;
+  font: 11px/1.6 var(--mono);
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+}
+.today-programme-meta a {
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.today-programme-meta a:hover {
+  color: var(--signal-ink);
+}
+.today-sep {
+  width: 1px;
+  height: 10px;
+  background: var(--rule-2);
+}
+
+.today-script {
+  margin-top: 16px;
+  border-top: 1px solid var(--rule);
+  padding-top: 10px;
+}
+.today-script summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.today-script summary:hover {
+  color: var(--ink);
+}
+.today-script summary .mono {
+  color: var(--ink-3);
+  letter-spacing: 0.04em;
+  font-size: 10.5px;
+}
+.today-script-body {
+  margin-top: 12px;
+  max-width: 72ch;
+  font-size: 13px;
+  line-height: 1.85;
+  color: var(--ink-2);
+}
+.today-script-body p {
+  margin-bottom: 10px;
+}
+.today-script-body p:last-child {
+  margin-bottom: 0;
+}
+
+.today-body {
+  margin-top: 30px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  column-gap: 48px;
+  align-items: start;
+}
+
+.today-main {
+  min-width: 0;
+}
+
+/* The right column is its own stack: the segment column can never
+   stretch it, so the rail and the safety readout stay together in the
+   first viewport on a wide screen. */
+.today-side {
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+  min-width: 0;
+}
+
+.today-rail-section {
+  min-width: 0;
+}
+
+.today-main .section:first-child,
+.today-rail-section .section,
+.today-aside .section:first-child {
+  margin-top: 0;
+}
+
+.today-aside {
+  display: flex;
+  flex-direction: column;
+  gap: 30px;
+}
+
+.today-aside-note {
+  margin-top: 10px;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--ink-3);
+  max-width: 66ch;
+}
+.today-aside-note a {
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.today-aside-note a:hover {
+  color: var(--signal-ink);
+}
+
+.today-note {
+  margin-top: 14px;
+  max-width: 72ch;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--ink-3);
+}
+.today-note-warn {
+  color: var(--signal-ink);
+}
+
+@media (max-width: 1080px) {
+  .today-body {
+    display: flex;
+    flex-direction: column;
+    gap: 26px;
+  }
+  /* on one column the wrapper dissolves so the rail can sit above the
+     programme while the safety readout stays after it */
+  .today-side {
+    display: contents;
+  }
+  .today-rail-section {
+    order: 1;
+  }
+  .today-main {
+    order: 2;
+  }
+  .today-aside {
+    order: 3;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 32px;
+  }
+  .today-programme-meta {
+    margin-left: 0;
+  }
+  .today-aside .section {
+    margin-top: 0;
+  }
+}
+
+@media (max-width: 760px) {
+  .today-hero {
+    margin-top: 18px;
+    padding-bottom: 18px;
+  }
+  .today-player-row {
+    gap: 14px;
+  }
+  .today-player-row .today-programme {
+    flex-basis: 100%;
+  }
+  .today-programme-meta {
+    margin-left: 0;
+    font-size: 10.5px;
+  }
+  .today-aside {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 28px;
+  }
+  .today-script-body {
+    font-size: 13.5px;
+  }
+  .today-script summary {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+  }
+
+  /* horizontal rail: one line through four marks, read left to right */
+  .today-rail-section .rail {
+    display: flex;
+    padding: 14px 0 0;
+  }
+  .today-rail-section .rail::before {
+    left: 0;
+    right: 0;
+    top: 17px;
+    bottom: auto;
+    width: auto;
+    height: 1px;
+  }
+  .today-rail-section .rail-mark {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0 10px 0 0;
+  }
+  .today-rail-section .rail-mark:last-child {
+    padding-right: 0;
+  }
+  .today-rail-section .rail-mark::before {
+    left: 0;
+    top: 0;
+  }
+  .today-rail-section .rail-time {
+    padding-top: 14px;
+    font-size: 11px;
+  }
+  /* on the phone the rail carries time + mark only; the detail lives in
+     播出安全 right below it, and a four-column rail has no room for prose */
+  .today-rail-section .rail-note {
+    font-size: 10px;
+    line-height: 1.45;
+  }
+  .today-rail-section .rail-note .muted {
+    display: none;
+  }
+}
+
+/* ------- 往期早报: one row per issue ------------------------------- */
+
+.archive-row {
+  padding: 16px 0 18px;
+  border-bottom: 1px solid var(--rule);
+}
+.archive-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.archive-head-main {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.archive-date {
+  font: 700 24px/1.15 var(--display);
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+.archive-meta {
+  font: 10.5px/1.6 var(--mono);
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+}
+.archive-list {
+  margin-top: 12px;
+  max-width: 900px;
+}
+.archive-list li {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  align-items: baseline;
+  column-gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--rule);
+}
+.archive-num {
+  font: 500 10.5px/1.6 var(--mono);
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+}
+.archive-title {
+  font: 500 14px/1.5 var(--display);
+  overflow-wrap: anywhere;
+}
+.archive-title:hover {
+  color: var(--signal-ink);
+}
+.archive-loading {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.archive-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+.archive-script {
+  margin-top: 14px;
+  border-top: 1px solid var(--rule);
+  padding-top: 10px;
+}
+.archive-script .micro {
+  margin-bottom: 8px;
+}
+.archive-script-body {
+  max-width: 72ch;
+  font-size: 13px;
+  line-height: 1.85;
+  color: var(--ink-2);
+}
+.archive-script-body p {
+  margin-bottom: 10px;
+}
+.archive-player {
+  margin-top: 14px;
+  border-top: 1px solid var(--rule);
+  padding-top: 14px;
+}
+
+@media (max-width: 760px) {
+  .archive-date {
+    font-size: 20px;
+  }
+  .archive-list li {
+    grid-template-columns: 26px minmax(0, 1fr);
+    row-gap: 3px;
+  }
+  .archive-list li .tag {
+    grid-column: 2;
+    justify-self: start;
+  }
+  .archive-head .btn {
+    width: 100%;
+  }
+}
