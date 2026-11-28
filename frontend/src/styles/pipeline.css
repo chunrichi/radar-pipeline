@@ -1525,7 +1525,41 @@
 
 @media (max-width: 760px) {
   .pipeline-flow {
-    padding: 0 0 16px;
+    padding: 12px 0 16px;
+  }
+  /* On the phone the shift runs as a compact vertical rundown: time in a
+     48px column, the beat and its fact beside it. Six marks on a 390px
+     horizontal axis were three timecodes fighting for the same 50px. */
+  .pipeline-flow .rail {
+    padding: 2px 0 2px 18px;
+  }
+  .pipeline-flow .rail::before {
+    left: 3px;
+    top: 5px;
+    bottom: 8px;
+  }
+  .pipeline-flow .rail-mark {
+    display: grid;
+    grid-template-columns: 48px minmax(0, 1fr);
+    column-gap: 10px;
+    padding-bottom: 12px;
+  }
+  .pipeline-flow .rail-mark:last-child {
+    padding-bottom: 0;
+  }
+  .pipeline-flow .rail-mark::before {
+    left: -18px;
+    top: 5px;
+  }
+  .pipeline-flow .rail-time {
+    font-size: 11.5px;
+  }
+  .pipeline-flow .rail-note {
+    margin-top: 0;
+    font-size: 10.5px;
+    line-height: 1.55;
+    white-space: normal;
+    overflow: visible;
   }
   .pipeline-step {
     padding: 14px 14px 15px;

@@ -618,8 +618,12 @@ export default function Pipeline() {
     }
     const live = liveFor(kind)
     if (live) {
-      const who = live.source ? `${live.source} ` : ''
-      return `运行中 · ${who}${n(live.processed)} / ${live.total ? n(live.total) : '—'}`
+      const amount = live.total
+        ? `${n(live.processed)} / ${n(live.total)}`
+        : live.processed
+          ? `${n(live.processed)} 条`
+          : null
+      return ['运行中', live.source || null, amount].filter(Boolean).join(' · ')
     }
     if (!info.latest && !info.h?.latest) return '未运行'
     const fact = kind === 'fetch' ? null : stageFact(info)
@@ -661,7 +665,12 @@ export default function Pipeline() {
   })
 
   /* The signature rail: the last beat of each spine stage, now, and the two
-     next cues the station has promised. Clock order, never configuration. */
+     next cues the station has promised. Clock order, never configuration.
+
+     A running rank/cluster beat is folded into 「现在」 (the step card carries
+     its source and progress), and a completed auto beat is dropped when it
+     shares a minute with the previous beat or with now — otherwise a shift
+     that runs classify → rank → cluster back-to-back prints 00:41 twice. */
   const railMarks = useMemo(() => {
     const past = []
     const addStage = (kind, label, note) => {
@@ -684,24 +693,38 @@ export default function Pipeline() {
       '分类',
       stageMap.classify?.latest ? `${n(stageMap.classify.latest.processed || 0)} 篇` : null,
     )
+
+    const nowMinute = hhmm(new Date())
+    const autoRunning = running.some((t) => t.kind === 'rank' || t.kind === 'cluster')
     const auto = [stageMap.rank?.latest, stageMap.cluster?.latest]
       .filter(Boolean)
       .sort((a, b) => new Date(b.started_at) - new Date(a.started_at))[0]
-    if (auto) {
-      past.push({
-        time: hhmm(auto.started_at),
-        title: '评分·聚类',
-        note: '自动接力',
-        state: 'past',
-        sort: new Date(auto.started_at).getTime(),
-      })
+    if (auto && !autoRunning) {
+      const minute = hhmm(auto.started_at)
+      const collides = minute === nowMinute || past.some((m) => m.time === minute)
+      if (!collides) {
+        past.push({
+          time: minute,
+          title: '评分·聚类',
+          note: auto.status === 'error' ? '失败' : '自动接力',
+          state: 'past',
+          sort: new Date(auto.started_at).getTime(),
+        })
+      }
     }
     past.sort((a, b) => a.sort - b.sort)
 
+    const runningLabels = [...new Set(running.map((t) => STAGE_LABEL[t.kind] || t.kind))]
+    const nowNote =
+      runningLabels.length === 0
+        ? '空档'
+        : runningLabels.length <= 2
+          ? `${runningLabels.join('、')} 在跑`
+          : `${runningLabels.length} 个任务在跑`
     const now = {
-      time: hhmm(new Date()),
+      time: nowMinute,
       title: '现在',
-      note: running.length > 0 ? `${running.length} 在跑` : '空档',
+      note: nowNote,
       state: 'now',
     }
 
@@ -722,7 +745,7 @@ export default function Pipeline() {
       : []
 
     return [...past, now, ...late, ...future]
-  }, [stageMap, running.length])
+  }, [stageMap, running])
 
   /* A promised main-stage beat that has already passed outranks a side loop
      that happens to be due later: the shift needs to know the spine is late. */
@@ -997,7 +1020,7 @@ export default function Pipeline() {
         )}
 
         <div className="pipeline-flow">
-          <Rail marks={railMarks} label="本班时间轴" orientation="row" />
+          <Rail marks={railMarks} label="本班时间轴" orientation={compact ? 'column' : 'row'} />
         </div>
 
         <ol className="pipeline-steps">
@@ -1408,16 +1431,21 @@ export default function Pipeline() {
 /** The live classify run: one line, one bar, no card. */
 function LiveClassify({ run }) {
   const pct = run.total ? Math.min(100, Math.round(((run.processed || 0) / run.total) * 100)) : 0
+  const amount = run.total
+    ? `${n(run.processed || 0)} / ${n(run.total)}`
+    : run.processed
+      ? `${n(run.processed)} 条`
+      : null
   return (
     <div className="pipeline-live" role="status">
       <span className="pipeline-live-dot" aria-hidden="true" />
       <span className="pipeline-live-name">分类中 · {run.source}</span>
-      <span className="pipeline-live-fact num">
-        {n(run.processed || 0)} / {run.total ? n(run.total) : '—'}
-      </span>
-      <span className="pipeline-live-bar" aria-hidden="true">
-        <span style={{ width: `${pct}%` }} />
-      </span>
+      {amount && <span className="pipeline-live-fact num">{amount}</span>}
+      {run.total > 0 && (
+        <span className="pipeline-live-bar" aria-hidden="true">
+          <span style={{ width: `${pct}%` }} />
+        </span>
+      )}
     </div>
   )
 }
