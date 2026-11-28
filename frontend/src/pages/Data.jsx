@@ -772,7 +772,15 @@ function ActiveProfile({ data }) {
   const weightRows = PREF_ORDER.filter((key) => weights[key] != null)
   const history = data.history || []
 
-  const affs = (data.affinity_ranked || []).filter((a) => a.affinity != null)
+  // Older profiles predate the ranked convenience list; build the same shape
+  // from the raw affinity map so the panel still has its categories.
+  const affs = data.affinity_ranked?.length
+    ? data.affinity_ranked.filter((a) => a.affinity != null)
+    : Object.entries(model.affinity || {}).map(([category, affinity]) => ({
+        category,
+        affinity,
+        rate: model.affinity_detail?.categories?.[category]?.rate ?? null,
+      }))
   const positive = affs.filter((a) => a.affinity > 0).slice(0, 4)
   const negative = affs.filter((a) => a.affinity < 0).slice(-3).reverse()
   const shownAffs = [...positive, ...negative]
@@ -824,7 +832,7 @@ function ActiveProfile({ data }) {
                     label={PREF_LABEL[key] || key}
                     weight={weights[key]}
                     prior={priors[key]}
-                    delta={deltas[key]}
+                    delta={deltas[key] ?? weights[key] - (priors[key] ?? weights[key])}
                   />
                 ))}
               </div>

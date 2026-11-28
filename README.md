@@ -59,6 +59,10 @@ RSS / dev.to → MySQL → OpenAI 兼容 LLM → FastAPI + React 看板
 |---|---|
 | ![移动端阅读](docs/screenshots/mobile-reading.png) | ![移动端今日](docs/screenshots/mobile-today.png) |
 
+| 数据 · 偏好校准（桌面） | 数据 · 偏好校准（手机） |
+|---|---|
+| ![偏好校准](docs/screenshots/data-preference.png) | ![手机偏好校准](docs/screenshots/mobile-data-preference.png) |
+
 ## 架构
 
 ```mermaid
