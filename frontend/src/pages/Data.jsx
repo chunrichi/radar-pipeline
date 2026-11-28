@@ -11,6 +11,7 @@ import {
   day,
   full,
   n,
+  stamp,
   useApi,
 } from '../ui'
 import { Bars, Bins, Columns, Figure, InkMatrix, PlateMissing, shareText } from '../charts'
@@ -18,11 +19,12 @@ import { Bars, Bins, Columns, Figure, InkMatrix, PlateMissing, shareText } from 
 /**
  * 站务日志 — the station's paperwork, counted.
  *
- * Six blocks, read in the order the machine fills the corpus: what came in,
+ * Seven blocks, read in the order the machine fills the corpus: what came in,
  * from where, how it was filed, how it was scored, how the runs behind it
- * went, and what was taken back out. Every figure is counted from the two real
- * stores — MySQL for the corpus, SQLite for the task log — and a missing
- * figure is stated as absence rather than quietly left out.
+ * went, what the ranking learned from the reader's favorites, and what was
+ * taken back out. Every figure is counted from the two real stores — MySQL for
+ * the corpus, SQLite for the task log — and a missing figure is stated as
+ * absence rather than quietly left out.
  *
  * This is the same world as the rest of the station: studio paper, hairlines,
  * ink. A chart is a printed plate, so its numbers are written on it. Ink varies
@@ -42,10 +44,36 @@ const EVENT_LABEL = {
   skip: '跳过',
 }
 
+/* The learned profile has one more axis than the five-dim distribution above:
+   开发价值 is what the generic rank_score never used, so it gets a row here. */
+const PREF_LABEL = Object.fromEntries(
+  [...SCORE_ROWS, { key: 'development_value', label: '开发价值' }].map((r) => [
+    r.key,
+    r.label,
+  ]),
+)
+const PREF_ORDER = [
+  'attention_score',
+  'novelty_signal',
+  'topic_heat',
+  'recommendation',
+  'usefulness',
+  'development_value',
+]
+const PREF_WEIGHT_SCALE = 0.4 // the bars share one scale; no weight exceeds ~0.35
+
 const md = (iso) => (iso ? String(iso).slice(5) : '—')
 const num = (v) => (v == null ? '—' : n(v))
 const pctInt = (v) => (v == null ? null : Math.round(Number(v) * 100))
 const sumOf = (arr, key) => arr.reduce((s, x) => s + (x[key] || 0), 0)
+const signed = (v, digits = 2) =>
+  v == null
+    ? '—'
+    : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(digits)}`
+const rateText = (v) => (v == null ? '—' : `${Math.round(Number(v) * 100)}%`)
+const num3 = (v) => (v == null ? '—' : Number(v).toFixed(3))
+const familyLabel = (family) =>
+  ({ sap: 'SAP Community', vibe: 'dev.to' })[family] || family
 
 /**
  * At most three ticks on a column plate — the first day, the peak and today —
@@ -616,6 +644,9 @@ export default function Data() {
         </Section>
       </div>
 
+      {/* 偏好 */}
+      <Preference />
+
       {/* 清洗 */}
       <Section
         title="清洗"
@@ -668,6 +699,262 @@ export default function Data() {
           这一页还没有可统计的内容。
         </Empty>
       )}
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* 偏好 — the ranking profile the last 3 days taught the station      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The profile is read from /api/profile, not from /api/analytics: it is one
+ * small document about the next three days, while the log above counts the last
+ * window. Loading it here keeps the page's main payload unchanged.
+ */
+function Preference() {
+  const { data, error, reload } = useApi('/api/profile', { interval: 120000 })
+  const active = Boolean(data?.active)
+  return (
+    <Section
+      title="偏好"
+      count={data ? (active ? '1 份画像' : '—') : '—'}
+      tools={
+        data ? (
+          <span className="data-pref-state" data-off={!active || undefined}>
+            {active ? '已生效' : '未启用'}
+          </span>
+        ) : null
+      }
+    >
+      {error && data && (
+        <p className="data-band" role="status">
+          上一次刷新失败（{error}），下面是 {full(data.generated_at)} 的画像。
+        </p>
+      )}
+      {error && !data ? (
+        <Failed what="偏好画像" error={error} onRetry={reload} />
+      ) : !data ? (
+        <Loading>正在读取偏好画像…</Loading>
+      ) : active ? (
+        <ActiveProfile data={data} />
+      ) : (
+        <InactiveProfile data={data} />
+      )}
+    </Section>
+  )
+}
+
+function InactiveProfile({ data }) {
+  return (
+    <>
+      <PlateMissing>{data.reason || '还没有生成偏好画像。'}</PlateMissing>
+      <div className="data-facts">
+        <span>
+          启用阈值 <b>{n(data.min_stars)}</b> 条收藏
+        </span>
+        <span>
+          校准周期 <b>每 3 天</b>
+        </span>
+        <span>当前排序仍用通用 rank_score</span>
+      </div>
+    </>
+  )
+}
+
+function ActiveProfile({ data }) {
+  const model = data.model || {}
+  const stats = data.stats || {}
+  const metrics = data.metrics || {}
+  const weights = model.weights || {}
+  const priors = model.prior_weights || {}
+  const deltas = data.weight_deltas || {}
+  const weightRows = PREF_ORDER.filter((key) => weights[key] != null)
+  const history = data.history || []
+
+  const affs = (data.affinity_ranked || []).filter((a) => a.affinity != null)
+  const positive = affs.filter((a) => a.affinity > 0).slice(0, 4)
+  const negative = affs.filter((a) => a.affinity < 0).slice(-3).reverse()
+  const shownAffs = [...positive, ...negative]
+  const maxAbs = Math.max(0.01, ...shownAffs.map((a) => Math.abs(a.affinity)))
+
+  // A profile written by an older API may not carry the ranked list; fall back
+  // to the raw map so the panel does not lose a whole section.
+  const sources = data.source_affinity_ranked?.length
+    ? data.source_affinity_ranked
+    : Object.entries(model.source_affinity || {}).map(([family, affinity]) => ({
+        family,
+        label: familyLabel(family),
+        affinity,
+        rate: null,
+      }))
+
+  return (
+    <>
+      <div className="data-facts data-pref-meta">
+        <span>
+          上次校准 <b>{full(data.generated_at)}</b>
+        </span>
+        <span>
+          样本 <b>{n(stats.stars)}</b> 收藏 · <b>{n(stats.negatives)}</b> 未收藏 ·{' '}
+          <b>{n(stats.skips)}</b> 取消
+        </span>
+        <span>
+          上次重算 <b>{n(metrics.personal_scores_updated)}</b> 条
+        </span>
+        <span>
+          收藏满 <b>{n(data.min_stars)}</b> 条启用
+        </span>
+      </div>
+
+      <div className="data-split data-pref-split">
+        <div className="data-split-a">
+          <Figure name="六维权重" right="竖线为通用基线">
+            {weightRows.length > 0 ? (
+              <div className="data-pref-weights">
+                <div className="data-pref-w data-pref-w-head" aria-hidden="true">
+                  <span>维度</span>
+                  <span />
+                  <span>权重</span>
+                  <span>Δ</span>
+                </div>
+                {weightRows.map((key) => (
+                  <WeightRow
+                    key={key}
+                    label={PREF_LABEL[key] || key}
+                    weight={weights[key]}
+                    prior={priors[key]}
+                    delta={deltas[key]}
+                  />
+                ))}
+              </div>
+            ) : (
+              <PlateMissing>画像里没有权重记录。</PlateMissing>
+            )}
+          </Figure>
+
+          {history.length > 0 && (
+            <Figure
+              name="校准记录"
+              right={'最近 ' + Math.min(history.length, 3) + ' 次'}
+            >
+              <div className="data-pref-runs">
+                <div className="data-pref-run data-pref-run-head" aria-hidden="true">
+                  <span>时间</span>
+                  <span>状态</span>
+                  <span>样本</span>
+                  <span>AUC</span>
+                </div>
+                {history.slice(0, 3).map((h) => (
+                  <div className="data-pref-run" key={h.at}>
+                    <span className="data-pref-run-at num">{stamp(h.at)}</span>
+                    <span className="data-pref-run-state" data-off={!h.applied || undefined}>
+                      {h.applied ? '已采纳' : '未采纳'}
+                    </span>
+                    <span className="data-pref-run-stars num">{n(h.stars)}</span>
+                    <span className="data-pref-run-auc num">{num3(h.cv_auc)}</span>
+                  </div>
+                ))}
+              </div>
+            </Figure>
+          )}
+        </div>
+
+        <div className="data-split-b">
+          <Figure name="类别偏好" right="值 ∈ [−1,1] · 收藏率">
+            {shownAffs.length > 0 ? (
+              <div className="data-pref-affs">
+                <div className="data-pref-aff data-pref-aff-head" aria-hidden="true">
+                  <span>类别</span>
+                  <span />
+                  <span>偏好</span>
+                  <span>收藏率</span>
+                </div>
+                {positive.map((row) => (
+                  <AffinityRow key={row.category} row={row} maxAbs={maxAbs} />
+                ))}
+                {negative.length > 0 && <div className="data-pref-aff-break">更不偏好</div>}
+                {negative.map((row) => (
+                  <AffinityRow key={row.category} row={row} maxAbs={maxAbs} />
+                ))}
+              </div>
+            ) : (
+              <PlateMissing>画像里没有类别偏好记录。</PlateMissing>
+            )}
+
+            {sources.length > 0 && (
+              <div className="data-pref-src">
+                <span className="data-pref-src-label">来源 · 只降不升</span>
+                {sources.map((s) => (
+                  <span className="data-pref-src-item" key={s.family}>
+                    <span className="data-pref-src-name">
+                      {s.label || familyLabel(s.family)}
+                    </span>
+                    <span className="data-pref-src-val num">{signed(s.affinity)}</span>
+                    <span className="data-pref-src-rate num">{rateText(s.rate)}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+          </Figure>
+        </div>
+      </div>
+
+      <div className="data-readout-line">
+        <span>
+          5 折验证 <b>{num3(metrics.cv_auc)}</b>
+        </span>
+        <span>
+          通用基线 <b>{num3(metrics.baseline_auc)}</b>
+        </span>
+        <span>
+          去掉主题项 <b>{num3(metrics.cv_auc_no_boost)}</b>
+        </span>
+        <span className="data-secondary">每 3 天自动校准</span>
+      </div>
+    </>
+  )
+}
+
+function WeightRow({ label, weight, prior, delta }) {
+  const p = Number(weight)
+  const base = Number(prior)
+  const d = Number(delta ?? 0)
+  return (
+    <div className="data-pref-w">
+      <span className="data-pref-w-label">{label}</span>
+      <span className="data-pref-w-track" aria-hidden="true">
+        <span
+          className="data-pref-w-fill"
+          style={{ width: Math.min(1, p / PREF_WEIGHT_SCALE) * 100 + '%' }}
+        />
+        {Number.isFinite(base) && (
+          <span
+            className="data-pref-w-prior"
+            style={{ left: Math.min(1, base / PREF_WEIGHT_SCALE) * 100 + '%' }}
+          />
+        )}
+      </span>
+      <span className="data-pref-w-value num">{pctInt(p)}%</span>
+      <span className="data-pref-w-delta num" data-zero={Math.abs(d) < 0.0005 || undefined}>
+        {d > 0 ? '+' : d < 0 ? '−' : ''}
+        {Math.abs(d * 100).toFixed(1)}
+      </span>
+    </div>
+  )
+}
+
+function AffinityRow({ row, maxAbs }) {
+  const v = Number(row.affinity)
+  const width = Math.min(50, (Math.abs(v) / maxAbs) * 50)
+  return (
+    <div className="data-pref-aff" data-sign={v >= 0 ? 'pos' : 'neg'}>
+      <span className="data-pref-aff-name">{row.category}</span>
+      <span className="data-pref-aff-track" aria-hidden="true">
+        <span className="data-pref-aff-bar" style={{ width: width + '%' }} />
+      </span>
+      <span className="data-pref-aff-val num">{signed(v)}</span>
+      <span className="data-pref-aff-rate num">{rateText(row.rate)}</span>
     </div>
   )
 }
