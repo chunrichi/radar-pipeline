@@ -129,13 +129,15 @@ async def read_article(
 
 
 async def search_web(
-    ctx: RunContext[DeepReadDeps], query: str, count: int = 0
+    ctx: RunContext[DeepReadDeps], query: str, reason: str = "", count: int = 0
 ) -> str:
-    """联网搜索与文章相关的资料（DeepSeek 搜索）。
+    """按需联网检索与文章相关的资料（DeepSeek 搜索）。
 
-    query 用一句具体的检索词；一次搜索只覆盖一个角度。返回 JSON：results 是
-    去重后的结果列表（id/title/url/site/date/snippet/summary），error 非空表示
-    这次搜索失败（不要重复重试同一查询）。工具每次运行最多调用 4 次。
+    不是默认步骤。只有原文有一处关键术语/事实/版本/结论说不清，或内容值得
+    扩展且会改变读者的下一步时才调用。reason 要写清是哪一种、卡在哪一句；
+    没有理由的检索会被拒绝。query 用一句具体的检索词，一次只覆盖一个角度。
+    返回 JSON：results 是去重后的结果列表（id/title/url/site/date/snippet/summary），
+    error 非空表示这次搜索失败（不要重复重试同一查询）。每次运行最多 4 次。
     """
     deps = ctx.deps
     if not deps.search_client or not deps.search_client.configured:
@@ -145,6 +147,12 @@ async def search_web(
     q = " ".join(str(query or "").split())[:128]
     if not q:
         return json.dumps({"error": "empty_query", "message": "搜索词为空。"}, ensure_ascii=False)
+    why = " ".join(str(reason or "").split())[:200]
+    if len(why) < 6:
+        return json.dumps({
+            "error": "search_reason_required",
+            "message": "先写清这次检索要解决原文的哪个不清楚之处，或要扩展什么；没有理由就不要搜。",
+        }, ensure_ascii=False)
     if deps.searches >= deps.max_searches:
         return json.dumps(
             {
@@ -165,14 +173,14 @@ async def search_web(
     except SearchError as exc:
         message = exc.message
         deps.search_errors.append(message)
-        deps.search_log.append({"query": q, "count": 0, "error": message, "hits": []})
+        deps.search_log.append({"query": q, "reason": why, "count": 0, "error": message, "hits": []})
         return json.dumps(
-            {"error": exc.code, "message": message, "query": q}, ensure_ascii=False
+            {"error": exc.code, "message": message, "query": q, "reason": why}, ensure_ascii=False
         )
     except Exception as exc:  # never take the run down for a search failure
         message = f"搜索失败：{type(exc).__name__}"
         deps.search_errors.append(message)
-        deps.search_log.append({"query": q, "count": 0, "error": message, "hits": []})
+        deps.search_log.append({"query": q, "reason": why, "count": 0, "error": message, "hits": []})
         return json.dumps({"error": "search_failed", "message": message, "query": q}, ensure_ascii=False)
 
     fresh: list[SearchHit] = []
@@ -184,6 +192,7 @@ async def search_web(
         fresh.append(hit)
     deps.search_log.append({
         "query": q,
+        "reason": why,
         "count": len(fresh),
         "error": None,
         "hits": [h.model_dump() for h in fresh],
@@ -191,6 +200,7 @@ async def search_web(
     return json.dumps(
         {
             "query": q,
+            "reason": why,
             "results": [
                 {
                     "id": h.id,
@@ -287,7 +297,7 @@ def _finalize(
         limitations.append("未配置 DeepSeek 搜索，本次精读只基于原文。")
     elif deps.search_errors:
         limitations.append(f"联网检索未能完成：{deps.search_errors[0]}")
-    elif not deps.hits:
+    elif deps.search_log and not deps.hits:
         limitations.append("联网检索没有返回可用结果，报告主要依据原文。")
     if len(deps.content) > deps.max_content:
         limitations.append(f"正文超过 {deps.max_content} 字，只读了前 {deps.max_content} 字。")
@@ -381,6 +391,7 @@ async def stream_agent_events(
                         yield {
                             "type": "tool", "name": "search_web", "status": "running",
                             "query": str(args.get("query") or ""),
+                            "reason": str(args.get("reason") or ""),
                         }
                     elif name == "final_result":
                         evt = phase_event("write", "正在组织精读")
@@ -401,6 +412,7 @@ async def stream_agent_events(
                         yield {
                             "type": "search",
                             "query": payload.get("query", ""),
+                            "reason": payload.get("reason", ""),
                             "results": payload.get("results", []) or [],
                             "error": payload.get("error"),
                             "message": payload.get("message", ""),

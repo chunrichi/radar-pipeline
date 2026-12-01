@@ -7,9 +7,17 @@ from .service import (  # noqa: F401
     SearchRequestError,
     enabled,
     get_cached,
+    render_visual,
     search_related,
     status,
     stream_deepread,
+)
+from .visual import (  # noqa: F401
+    VisualError,
+    VisualMissing,
+    VisualNotWorthy,
+    VisualRenderError,
+    VisualUnavailable,
 )
 
 __all__ = [
@@ -17,10 +25,16 @@ __all__ = [
     "PROMPT_VERSION",
     "SearchError",
     "SearchRequestError",
+    "VisualError",
+    "VisualMissing",
+    "VisualNotWorthy",
+    "VisualRenderError",
+    "VisualUnavailable",
     "enabled",
     "get_cached",
     "get_search_client",
     "model_name",
+    "render_visual",
     "search_related",
     "status",
     "store",

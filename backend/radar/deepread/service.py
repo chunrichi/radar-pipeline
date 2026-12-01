@@ -15,7 +15,7 @@ from typing import Any, AsyncIterator
 from .. import clock
 from ..classifier import read_quota_state
 from ..config import settings
-from . import store
+from . import store, visual
 from .agent import model_name, stream_agent_events
 from .prompts import PROMPT_VERSION
 from .search import SearchError, get_search_client
@@ -49,6 +49,8 @@ def status() -> dict[str, Any]:
         "search_configured": bool(settings.deepseek_api_key),
         "max_searches": settings.deepread_max_searches,
         "cache_days": settings.deepread_cache_days,
+        "visual_available": bool(settings.deepread_visual_enabled and visual.available()),
+        "visual_provider": "archify",
         "quota": quota,
     }
 
@@ -87,6 +89,18 @@ def get_cached(article: dict[str, Any]) -> dict[str, Any] | None:
         "searches": row.get("searches") or [],
         "meta": _meta_with_freshness(row, freshness),
     }
+
+
+def render_visual(article: dict[str, Any]) -> dict[str, Any]:
+    """Build the on-demand Archify edition from the cached report.
+
+    Deliberately outside the agent run: no model call, no queue, and a missing
+    Archify installation is a capability flag rather than a failed reading.
+    """
+    cached = get_cached(article)
+    if not cached:
+        raise visual.VisualMissing("这篇文章还没有精读。")
+    return visual.generate_for_cached(article, cached)
 
 
 def save_cached(

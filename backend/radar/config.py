@@ -163,7 +163,7 @@ class Settings:
     deepread_model: str = os.getenv("DEEPREAD_MODEL", "")
     # Bump when the output schema or the instructions change: cached reports
     # from an older prompt are then shown as stale instead of silently reused.
-    deepread_prompt_version: str = os.getenv("DEEPREAD_PROMPT_VERSION", "dr1")
+    deepread_prompt_version: str = os.getenv("DEEPREAD_PROMPT_VERSION", "dr2")
     # Hard caps per run. The tool refuses the (N+1)th call, so a model that
     # keeps searching can burn at most this many DeepSeek requests.
     deepread_max_searches: int = int(os.getenv("DEEPREAD_MAX_SEARCHES", "4"))
@@ -175,6 +175,13 @@ class Settings:
     deepread_max_tokens: int = int(os.getenv("DEEPREAD_MAX_TOKENS", "8000"))
     deepread_timeout_s: int = int(os.getenv("DEEPREAD_TIMEOUT_S", "240"))
     deepread_cache_days: int = int(os.getenv("DEEPREAD_CACHE_DAYS", "90"))
+    # Archify visual edition: rendered on demand from a cached report, never
+    # inside the agent loop. Missing CLI/Node only hides the action.
+    deepread_visual_enabled: bool = os.getenv("DEEPREAD_VISUAL_ENABLED", "1") == "1"
+    deepread_visual_dir: str = os.getenv("DEEPREAD_VISUAL_DIR", "")
+    deepread_visual_timeout_s: int = int(os.getenv("DEEPREAD_VISUAL_TIMEOUT_S", "60"))
+    archify_cli: str = os.getenv("ARCHIFY_CLI", "")
+    node_bin: str = os.getenv("NODE_BIN", "node")
     # DeepSeek Search API (POST {base}/v1/tools/search). Separate key and bill
     # from MiniMax; without it the agent still reads the article, it just
     # cannot search, and the report says so.

@@ -145,7 +145,11 @@ def _script(final: dict | None = None):
             return
         if "search_web" in available and "search_web" not in returned:
             yield {0: DeltaToolCall(
-                name="search_web", json_args=json.dumps({"query": "context budget agent"}),
+                name="search_web",
+                json_args=json.dumps({
+                    "query": "context budget agent",
+                    "reason": "原文没有解释 context budget 的预算口径",
+                }),
             )}
             return
         if "read_article" not in returned:
@@ -316,6 +320,14 @@ def test_instructions_carry_article_context_and_injection_warning() -> None:
     assert "final_result" in text
 
 
+def test_instructions_make_search_optional_and_explained() -> None:
+    text = build_instructions(ARTICLE, search_available=True)
+    assert "不是默认步骤" in text
+    assert "reason" in text
+    assert "2–3 次" not in text
+    assert "按需使用" in text
+
+
 # ----- agent event stream --------------------------------------------
 
 
@@ -328,6 +340,7 @@ def test_stream_emits_phase_tool_search_read_and_report(monkeypatch) -> None:
     assert "search" in types and "read" in types and "report" in types
     search_event = next(e for e in events if e["type"] == "search")
     assert search_event["query"] == "context budget agent"
+    assert "预算口径" in search_event["reason"]
     assert len(search_event["results"]) == 2
     report = next(e for e in events if e["type"] == "report")
     assert report["report"]["verdict"] == "must_read"
@@ -336,6 +349,7 @@ def test_stream_emits_phase_tool_search_read_and_report(monkeypatch) -> None:
     assert "https://example.com/made-up" not in urls
     assert "https://example.com/hit-1" in urls
     assert report["meta"]["search_used"] is True
+    assert report["searches"][0]["reason"].startswith("原文没有解释")
     assert report["usage"]["requests"] >= 1
 
 
@@ -372,6 +386,16 @@ def test_finalize_keeps_only_known_urls_and_flags_truncated_body() -> None:
     assert any("正文未读完" in line for line in out.limitations)
 
 
+def test_no_search_does_not_claim_a_search_failure() -> None:
+    deps = DeepReadDeps(article=ARTICLE, content="正文")
+    report = DeepReadReport(
+        verdict="skim", verdict_reason="r", one_liner="o", why_read="w",
+    )
+    out = _finalize(report, deps, search_available=True)
+    assert not any("联网检索" in line for line in out.limitations)
+    assert not any("未配置 DeepSeek 搜索" in line for line in out.limitations)
+
+
 def test_read_article_tool_refuses_after_budget() -> None:
     class Ctx:
         deps = DeepReadDeps(article=ARTICLE, content="x" * 2000, chunk_chars=1000)
@@ -383,6 +407,37 @@ def test_read_article_tool_refuses_after_budget() -> None:
     assert len(payload["content"]) == 800
 
 
+def test_search_tool_requires_a_reason() -> None:
+    client = FakeSearch()
+    deps = DeepReadDeps(article=ARTICLE, content="x", search_client=client)
+
+    class Ctx:
+        pass
+
+    ctx = Ctx()
+    ctx.deps = deps
+    payload = json.loads(asyncio.run(search_web(ctx, "q", reason="  ")))
+    assert payload["error"] == "search_reason_required"
+    assert client.queries == []
+    assert deps.searches == 0
+
+
+def test_search_tool_records_the_reason() -> None:
+    client = FakeSearch()
+    deps = DeepReadDeps(article=ARTICLE, content="x", search_client=client)
+
+    class Ctx:
+        pass
+
+    ctx = Ctx()
+    ctx.deps = deps
+    payload = json.loads(asyncio.run(search_web(
+        ctx, "context budget", reason="原文没有解释预算口径",
+    )))
+    assert payload["reason"] == "原文没有解释预算口径"
+    assert deps.search_log[0]["reason"] == "原文没有解释预算口径"
+
+
 def test_search_tool_reports_budget_exhaustion() -> None:
     deps = DeepReadDeps(article=ARTICLE, content="x", search_client=FakeSearch(), max_searches=0)
 
@@ -391,7 +446,7 @@ def test_search_tool_reports_budget_exhaustion() -> None:
 
     ctx = Ctx()
     ctx.deps = deps
-    payload = json.loads(asyncio.run(search_web(ctx, "q")))
+    payload = json.loads(asyncio.run(search_web(ctx, "q", reason="原文没有解释预算")))
     assert payload["error"] == "search_budget_exhausted"
 
 # ----- service + API glue ---------------------------------------------
@@ -482,6 +537,7 @@ def test_status_endpoint_reports_capabilities() -> None:
     assert body["enabled"] is True
     assert "model" in body
     assert "search_configured" in body
+    assert isinstance(body["visual_available"], bool)
 
 
 def test_search_endpoint_normalises_query_and_returns_results(monkeypatch) -> None:
@@ -547,6 +603,47 @@ def test_http_search_endpoint_validates_and_returns(monkeypatch) -> None:
             assert ok.status_code == 200
             assert ok.json()["query"] == "context budget"
             assert ok.json()["results"][0]["url"] == "https://example.com/x"
+
+    asyncio.run(run())
+
+
+def test_http_visual_route_returns_the_archify_url(monkeypatch) -> None:
+    import types
+    import httpx as _httpx
+    from radar import api as api_mod
+
+    class VisualMissing(Exception):
+        message = "missing"
+
+    class VisualNotWorthy(Exception):
+        message = "thin"
+
+    class VisualUnavailable(Exception):
+        message = "no cli"
+
+    class VisualRenderError(Exception):
+        message = "failed"
+        detail = ""
+
+    fake_module = types.SimpleNamespace(
+        render_visual=lambda article: {
+            "url": "/visuals/deepread/article-42-abc.html",
+            "cached": False,
+        },
+        VisualMissing=VisualMissing,
+        VisualNotWorthy=VisualNotWorthy,
+        VisualUnavailable=VisualUnavailable,
+        VisualRenderError=VisualRenderError,
+    )
+    monkeypatch.setattr(api_mod, "_deepread_module", lambda: fake_module)
+    monkeypatch.setattr(api_mod, "_load_article_for_deepread", lambda article_id: {"id": article_id})
+
+    async def run():
+        transport = _httpx.ASGITransport(app=api_mod.app)
+        async with _httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post("/api/articles/42/deepread/visual")
+            assert response.status_code == 200
+            assert response.json()["url"].endswith(".html")
 
     asyncio.run(run())
 

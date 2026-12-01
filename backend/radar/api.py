@@ -1899,6 +1899,41 @@ async def stream_deepread(
     )
 
 
+@app.post("/api/articles/{article_id}/deepread/visual")
+async def deepread_visual(article_id: int):
+    """Render the on-demand Archify visual edition of a cached close reading.
+
+    No LLM call and no agent run: the page is built from the report the reader
+    already sees. Rendering is synchronous and fast, but pushed to a worker
+    thread so the API loop is never blocked by the Node subprocess.
+    """
+    article = _load_article_for_deepread(article_id)
+    if not article:
+        raise HTTPException(404, "article not found")
+    try:
+        module = _deepread_module()
+    except Exception:
+        raise HTTPException(503, detail={
+            "code": "deepread_unavailable",
+            "message": "精读运行时没有安装（pydantic-ai）。",
+        })
+    try:
+        result = await asyncio.to_thread(module.render_visual, article)
+    except module.VisualMissing as exc:
+        raise HTTPException(404, detail={"code": "deepread_none", "message": exc.message})
+    except module.VisualNotWorthy as exc:
+        raise HTTPException(422, detail={"code": "visual_not_worthy", "message": exc.message})
+    except module.VisualUnavailable as exc:
+        raise HTTPException(503, detail={"code": "visual_unavailable", "message": exc.message})
+    except module.VisualRenderError as exc:
+        raise HTTPException(502, detail={
+            "code": "visual_failed",
+            "message": exc.message,
+            "detail": exc.detail,
+        })
+    return {"article_id": article_id, **result}
+
+
 @app.post("/api/deepread/search")
 async def deepread_search(req: DeepReadSearchIn):
     """Ad-hoc web search from the 精读 panel: DeepSeek results, no LLM call."""

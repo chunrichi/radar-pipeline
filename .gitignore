@@ -23,6 +23,11 @@ data/
 .DS_Store
 .vite/
 
+# Generated on-demand 精读 visuals (Archify output)
+frontend/public/visuals/deepread/
+# Optional runtime Archify CLI checkout (see README 精读部署)
+tools/archify/
+
 # Internal notes & scratch (kept on disk, never published)
 HANDOFF.md
 FRONTEND-PLAN.md

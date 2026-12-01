@@ -14,7 +14,7 @@ import { Icon, day, n, stamp, useArmedAction, useCopy } from './ui'
 
 const PHASES = [
   { key: 'read', label: '读全文' },
-  { key: 'search', label: '联网检索' },
+  { key: 'search', label: '按需检索' },
   { key: 'write', label: '组织成文' },
 ]
 
@@ -338,7 +338,13 @@ export default function DeepReadPanel({ article, open, onClose }) {
               if (data.name === 'search_web' && data.query) {
                 setLiveSearches((prev) => [
                   ...prev,
-                  { query: data.query, status: 'running', results: [], error: null },
+                  {
+                    query: data.query,
+                    reason: data.reason || '',
+                    status: 'running',
+                    results: [],
+                    error: null,
+                  },
                 ])
               }
               return
@@ -359,6 +365,7 @@ export default function DeepReadPanel({ article, open, onClose }) {
                 }
                 const item = {
                   query: data.query,
+                  reason: data.reason || '',
                   status: data.error ? 'error' : 'done',
                   results: data.results || [],
                   error: data.error,
@@ -532,12 +539,7 @@ export default function DeepReadPanel({ article, open, onClose }) {
           {mode === 'boot' && <p className="dr-boot">正在读取…</p>}
 
           {mode === 'idle' && (
-            <Idle
-              article={article}
-              status={status}
-              onStart={() => start(false)}
-              onSearchFocus={() => searchInputRef.current?.focus()}
-            />
+            <Idle article={article} status={status} onStart={() => start(false)} />
           )}
 
           {mode === 'running' && (
@@ -558,6 +560,8 @@ export default function DeepReadPanel({ article, open, onClose }) {
               searches={searches}
               rerun={rerun}
               busy={busy}
+              status={status}
+              article={article}
             />
           )}
 
@@ -633,7 +637,7 @@ function FooterMeta({ meta, searches }) {
   )
 }
 
-function Idle({ article, status, onStart, onSearchFocus }) {
+function Idle({ article, status, onStart }) {
   const chars = article?.markdown_len ?? article?.content?.length ?? null
   const unavailable = status && status.available === false
   const disabled = status && status.enabled === false
@@ -645,7 +649,7 @@ function Idle({ article, status, onStart, onSearchFocus }) {
         再决定要不要读。
       </h3>
       <p className="dr-intro-text">
-        精读会分块读完正文，用 2–3 次联网检索补背景，再由 MiniMax 写成一份带引用的结构化笔记。大约 30 到 90 秒。
+        精读会先分块读完正文；只有原文说不清、或内容值得扩展时，才去联网检索补证。再由 MiniMax 写成一份带引用的结构化笔记。大约 30 到 90 秒。
       </p>
       <dl className="dr-facts">
         <div>
@@ -654,7 +658,7 @@ function Idle({ article, status, onStart, onSearchFocus }) {
         </div>
         <div>
           <dt>检索</dt>
-          <dd>最多 {status?.max_searches ?? 4} 次</dd>
+          <dd>按需 · ≤{status?.max_searches ?? 4} 次</dd>
         </div>
         <div>
           <dt>缓存</dt>
@@ -685,33 +689,21 @@ function Idle({ article, status, onStart, onSearchFocus }) {
         >
           开始精读
         </button>
-        <button
-          type="button"
-          className="btn btn-quiet btn-lg"
-          onClick={onSearchFocus}
-          disabled={status?.search_configured === false}
-        >
-          先搜网上资料
-        </button>
       </div>
       <p className="dr-idle-note">同一篇再打开会直接读缓存；只有「重新精读」才会再花一次额度。</p>
-      <a
-        className="dr-visual-link"
-        href="/visuals/deepread.html"
-        target="_blank"
-        rel="noreferrer"
-      >
-        精读是怎么工作的？看可视化说明 <span aria-hidden="true">↗</span>
-      </a>
     </div>
   )
 }
 
-function PhaseRail({ phase }) {
-  const active = Math.max(0, PHASES.findIndex((item) => item.key === phase))
+function PhaseRail({ phase, searched }) {
+  // Search is optional: only add its cell once the run actually reaches it.
+  const phases = PHASES.filter(
+    (item) => item.key !== 'search' || searched || phase === 'search',
+  )
+  const active = Math.max(0, phases.findIndex((item) => item.key === phase))
   return (
     <ol className="dr-phases" aria-label="精读进度">
-      {PHASES.map((item, index) => {
+      {phases.map((item, index) => {
         const state = index < active ? 'done' : index === active ? 'active' : 'pending'
         return (
           <li key={item.key} data-state={state}>
@@ -731,7 +723,7 @@ function Running({ phase, phaseLabel, readProgress, liveSearches, article, onSto
       : 0
   return (
     <div className="dr-run">
-      <PhaseRail phase={phase} />
+      <PhaseRail phase={phase} searched={liveSearches.length > 0} />
       <p className="dr-run-label" role="status" aria-live="polite">
         <span className="dr-caret" aria-hidden="true" />
         {phaseLabel || '正在工作'}
@@ -763,6 +755,7 @@ function Running({ phase, phaseLabel, readProgress, liveSearches, article, onSto
                   {' · '}
                   {item.query}
                 </span>
+                {item.reason && <span className="dr-live-reason">{item.reason}</span>}
                 {item.status === 'error' && (
                   <span className="dr-live-error">{item.message || '搜索失败，跳过这一步。'}</span>
                 )}
@@ -787,7 +780,7 @@ function Running({ phase, phaseLabel, readProgress, liveSearches, article, onSto
   )
 }
 
-function ReportView({ report, meta, searches, rerun, busy }) {
+function ReportView({ report, meta, searches, rerun, busy, status, article }) {
   const verdict = VERDICTS[report.verdict] || { word: report.verdict || '未判断', tone: 'ink', hint: '' }
   const stale = meta && meta.fresh === false
   return (
@@ -925,6 +918,13 @@ function ReportView({ report, meta, searches, rerun, busy }) {
         </DrSection>
       )}
 
+      <VisualSection
+        key={meta?.generated_at || 'visual'}
+        article={article}
+        report={report}
+        available={status?.visual_available}
+      />
+
       {report.limitations?.length > 0 && (
         <DrSection title="这次精读的局限" count={`${report.limitations.length} 条`} id="dr-limits">
           <ul className="dr-limits">
@@ -939,6 +939,73 @@ function ReportView({ report, meta, searches, rerun, busy }) {
     </div>
   )
 }
+
+function VisualSection({ article, report, available }) {
+  const [busy, setBusy] = useState(false)
+  const [url, setUrl] = useState('')
+  const [note, setNote] = useState('')
+  const [error, setError] = useState('')
+  const worth = (report?.outline?.length || 0) >= 3 || (report?.key_points?.length || 0) >= 3
+
+  if (!available || !worth || !article?.id) return null
+
+  const generate = async () => {
+    if (busy) return
+    // Open the tab inside the click gesture; point it at the file after render.
+    const tab = window.open('about:blank', '_blank')
+    setBusy(true)
+    setError('')
+    setNote('')
+    try {
+      const response = await fetch(`/api/articles/${article.id}/deepread/visual`, {
+        method: 'POST',
+      })
+      const body = await response.json().catch(() => null)
+      if (!response.ok) {
+        const detail = body?.detail
+        throw new Error(
+          typeof detail === 'string' ? detail : detail?.message || `HTTP ${response.status}`,
+        )
+      }
+      const next = body?.url
+      if (!next) throw new Error('服务器没有返回图解链接。')
+      setUrl(next)
+      setNote(body.cached ? '已复用上次生成的图解版。' : '已从这份精读生成，没有额外调用模型。')
+      if (tab) tab.location.href = next
+    } catch (err) {
+      if (tab) tab.close()
+      setError(err?.message || '图解版生成失败，稍后再试。')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <DrSection title="图解版" count="Archify" id="dr-visual">
+      <p className="dr-visual-copy">
+        把这份精读排成一张可交互的视觉笔记，判断、结构、观点和行动都在一页里。只在你要看图时生成，不额外调用模型。
+      </p>
+      <div className="dr-visual-actions">
+        {url ? (
+          <a className="btn btn-quiet btn-sm" href={url} target="_blank" rel="noreferrer">
+            打开图解版 <Icon name="external" size={12} />
+          </a>
+        ) : (
+          <button type="button" className="btn btn-quiet btn-sm" onClick={generate} disabled={busy}>
+            {busy ? '正在生成…' : '生成图解版'}
+          </button>
+        )}
+      </div>
+      {note && <p className="dr-search-note">{note}</p>}
+      {error && (
+        <p className="dr-error-inline" role="alert">
+          {error}
+        </p>
+      )}
+    </DrSection>
+  )
+}
+
 
 function DrSection({ title, count, id, children }) {
   return (
@@ -971,6 +1038,7 @@ function SearchLog({ searches }) {
             <span className="dr-log-count">
               {item.error ? item.error : `${item.count ?? item.hits?.length ?? 0} 条`}
             </span>
+            {item.reason && <span className="dr-log-reason">{item.reason}</span>}
           </li>
         ))}
       </ol>
@@ -999,7 +1067,7 @@ function SearchBlock({
       <section className="dr-search-block" aria-labelledby="dr-search-heading">
         <div className="dr-section-head">
           <h3 className="dr-section-title" id="dr-search-heading">
-            在网上找相关内容
+            需要时再搜
           </h3>
           <span className="dr-section-count">DeepSeek</span>
         </div>
@@ -1012,7 +1080,7 @@ function SearchBlock({
     <section className="dr-search-block" aria-labelledby="dr-search-heading">
       <div className="dr-section-head">
         <h3 className="dr-section-title" id="dr-search-heading">
-          在网上找相关内容
+          需要时再搜
         </h3>
         <span className="dr-section-count">DeepSeek</span>
       </div>
@@ -1030,7 +1098,9 @@ function SearchBlock({
         </button>
       </form>
       {!results && !error && (
-        <p className="dr-search-note">不精读也能搜；结果会在新标签页打开。</p>
+        <p className="dr-search-note">
+          精读本身会先读原文；这里只用来自己补查一个具体问题，结果在新标签页打开。
+        </p>
       )}
       {suggestions?.length > 0 && !results && (
         <div className="dr-chips" aria-label="用精读里的检索词再搜一次">

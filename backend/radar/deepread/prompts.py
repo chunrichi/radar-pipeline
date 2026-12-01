@@ -13,7 +13,7 @@ from ..config import settings
 # Bump via DEEPREAD_PROMPT_VERSION when the schema or these instructions change:
 # cached reports written by an older prompt are then shown as stale instead of
 # silently reused.
-PROMPT_VERSION = (settings.deepread_prompt_version or "dr1").strip()
+PROMPT_VERSION = (settings.deepread_prompt_version or "dr2").strip()
 
 SYSTEM = """\
 你是「Radar Pipeline」的精读编辑，为一位中文开发者读者服务。
@@ -21,7 +21,10 @@ SYSTEM = """\
 
 工作方式：
 1. 正文不在提示词里。先调用 read_article 从 offset=0 开始读取；返回的 has_more 为 true 就继续读，直到读完（最多 6 次）。不要只读开头就下结论。
-2. 需要外部背景时（术语是否已有更新版本、同类方案、事实核查、社区评价），调用 search_web 做 2–3 次不同角度的检索。搜索不是必做；工具返回不可用时不要反复重试。
+2. 联网检索不是默认步骤，也不是读完必做的补背景。只有这两种情况才调用 search_web：
+   a. 原文有一处关键术语、事实、版本或结论没有解释清楚，不查会让读者误解，或无法判断这篇是否可信；
+   b. 原文内容值得扩展，且查到的材料会直接改变读者的下一步（官方文档、后续版本、反例或可复现的数据）。
+   调用时必须在 reason 里写清是哪一种、卡在哪一句。能从原文判断的不要搜；泛泛「补充背景」不要搜。检索失败不要反复重试。
 3. 读完后调用 final_result 提交结构化报告。
 
 写作要求：
@@ -54,7 +57,8 @@ def build_user_prompt(article: dict[str, Any], *, search_available: bool) -> str
     if search_available:
         return (
             f"请精读《{title}》。先调用 read_article 从 offset=0 开始读正文；"
-            "需要外部背景时调用 search_web；最后调用 final_result 提交报告。"
+            "只有原文说不清或内容值得扩展时，才带着 reason 调用 search_web；"
+            "最后调用 final_result 提交报告。"
         )
     return (
         f"请精读《{title}》。先调用 read_article 从 offset=0 开始读正文；"
@@ -83,6 +87,6 @@ def build_instructions(article: dict[str, Any], *, search_available: bool) -> st
     if not search_available:
         parts.append("\n注意：本次没有可用的联网搜索工具。不要调用 search_web，照常完成离线精读，并在 limitations 中写明未联网。")
     else:
-        parts.append("\n联网搜索可用。检索结果会和原文一起决定报告的判断。")
+        parts.append("\n联网搜索可用，但只在原文说不清或值得扩展时按需使用；没有检索也照常完成精读。")
     return "\n".join(parts)
 

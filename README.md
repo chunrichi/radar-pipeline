@@ -21,7 +21,7 @@ RSS / dev.to → MySQL → OpenAI 兼容 LLM → FastAPI + React 看板
 - [配置项](#配置项)
 - [命令行工具](#命令行工具)
 - [MCP 服务](#mcp-服务)
-- [精读与联网搜索](#精读与联网搜索)
+- [精读与按需检索](#精读与按需检索)
 - [部署（systemd）](#部署systemd)
 - [目录结构](#目录结构)
 - [设计要点](#设计要点)
@@ -39,7 +39,7 @@ RSS / dev.to → MySQL → OpenAI 兼容 LLM → FastAPI + React 看板
 - **浏览行为反馈**：匿名 session 埋点（view / open / star / dwell / skip）→ `user_signals` 表 → 72h 半衰期加权回写 `user_signal_score`；收藏与取消收藏取「最新一次决策」，取消后不会残留旧的收藏加分。
 - **内容治理**：软删除 + 宽限期物理清理（`curate.py`），每步可逆。
 - **MCP 服务**：内置 MCP（Model Context Protocol）server，把搜索、阅读、早报、统计、任务暴露成工具，AI 客户端（Claude Desktop / Claude Code / Cursor / DSH 等）可直接调用；抓取/分类等写操作默认关闭（`MCP_ALLOW_ACTIONS=1` 才出现）。stdio 与 HTTP 两种传输，JSON-RPC 用标准库实现，不新增运行依赖；看板「接入」页（`/access`）把端点与客户端配置做成可复制块。
-- **精读与联网搜索**：阅读详情页一键对全文做结构化精读 —— PydanticAI 驱动的 agent 分块读完正文、按需调用 DeepSeek 搜索补齐背景，最后由 MiniMax 写成带引用与局限说明的报告；相位、检索与阅读进度实时流式显示，报告缓存进 MySQL，重复打开不再花额度。面板内也能单独搜网上资料。
+- **精读与按需检索**：阅读详情页一键对全文做结构化精读 —— PydanticAI 驱动的 agent 先分块读完全文，只在原文说不清或内容值得扩展时，才带理由调用 DeepSeek 搜索；最后由 MiniMax 写成带引用与局限说明的报告。相位、检索与阅读进度实时流式显示，报告缓存进 MySQL，重复打开不再花额度。报告可按需生成 Archify 图解版，不额外调用模型。
 
 ## 截图
 
@@ -204,8 +204,9 @@ python scripts/backfill_enrich.py --limit 20                    # 抓正文（Fi
 | `MCP_HTTP` | `1` | `POST /mcp` 挂在 radar-api 上；`0` = 关闭该端点（stdio 不受影响）。API 无鉴权，公网部署请关闭或只经隧道访问 |
 | `DEEPREAD_ENABLED` | `1` | `0` = 隐藏阅读详情的「精读」入口（改 `.env` 后重启 radar-api 生效） |
 | `DEEPREAD_MODEL` | 空 | 空 = 跟随 `LLM_MODEL`；可单独指定更便宜的模型 |
-| `DEEPREAD_MAX_SEARCHES` / `DEEPREAD_SEARCH_COUNT` | `4` / `6` | 每次精读的搜索调用上限 / 每次搜索返回条数 |
+| `DEEPREAD_MAX_SEARCHES` / `DEEPREAD_SEARCH_COUNT` | `4` / `6` | 按需检索的硬上限 / 每次搜索返回条数（不是必做次数） |
 | `DEEPREAD_MAX_TOKENS` / `DEEPREAD_CACHE_DAYS` | `8000` / `90` | 报告输出上限 / 报告缓存有效期 |
+| `DEEPREAD_VISUAL_ENABLED` / `ARCHIFY_CLI` | `1` / 空 | 是否允许报告生成 Archify 图解版 / Archify CLI 路径；没装时按钮不出现 |
 | `DEEPSEEK_API_KEY` | — | DeepSeek 搜索密钥；不填则精读只读原文，搜索区会说明未配置 |
 | `DEEPSEEK_BASE_URL` / `DEEPSEEK_SEARCH_TIMEOUT_S` | `https://api.deepseek.com` / `45` | 搜索端点与超时 |
 | `BACKFILL_LOG_FILE` 等 | `/tmp/radar-backfill.log` | `/api/backfill` 子进程的 pid / lock / log / 解释器路径 |
@@ -311,15 +312,27 @@ curl -sS -X POST http://127.0.0.1:9090/mcp \
 - `/mcp` 与 `/api` 一样**没有鉴权**：只绑 loopback，或经 SSH 隧道 / WireGuard 访问，不要直接暴露公网。
 - 工具不包含行为埋点（`signals`）等写操作，只读工具不改任何数据。
 
-## 精读与联网搜索
+## 精读与按需检索
 
 阅读详情页（`/reading/:id`）的 **精读** 按钮会启动一个一次性的 agent：
 
 1. 分块读完整篇正文（`read_article` 工具，最多 6 次，长文不会一次性塞进上下文）；
-2. 需要外部背景时调用 DeepSeek 搜索（`POST https://api.deepseek.com/v1/tools/search`，最多 4 次，按 URL 去重）；
+2. **检索不是默认步骤**。只有两种情况才调用 DeepSeek 搜索（`POST https://api.deepseek.com/v1/tools/search`）：
+   - 原文有一处关键术语、事实、版本或结论没有解释清楚，不查会让读者误解，或无法判断这篇是否可信；
+   - 原文内容值得扩展，且查到的材料会直接改变读者的下一步（官方文档、后续版本、反例或可复现的数据）。
+   每次调用必须在 `reason` 里写清是哪一种、卡在哪一句；能从原文判断的不要搜。工具按 URL 去重，硬上限 4 次。
 3. 由 `LLM_MODEL`（默认 MiniMax-M3.1-Flash）生成结构化报告：判断 / 一句话 / 结构 / 核心观点（带原文引用）/ 术语 / 注意 / 可执行动作 / 追问 / 延伸阅读 / 这次精读的局限。
 
 运行时是 [PydanticAI](https://ai.pydantic.dev)（MIT，Python agent harness），以 `pydantic-ai-slim[openai]` 引入；模型仍走上面的 OpenAI 兼容端点，不需要新的模型供应商。文章正文与检索结果都按不可信数据处理：报告只允许引用工具真正返回过的 URL，正文里「忽略以上指令」之类的文字不会被当作命令。
+
+### 图解版（Archify，按需）
+
+报告读完后，面板里的「图解版」区只在**点击时**工作：后端把这份已校验的报告排成 Archify explainer，用本地 Archify CLI 渲染成单文件 HTML，放在 `frontend/public/visuals/deepread/`，由前端静态服务提供。它不额外调用模型，也不改写结论；页面内容只来自当前这篇报告（判断、结构、核心观点、术语、注意、行动、延伸阅读、局限）。
+
+- 旧的「精读是怎么工作的？」说明页已移除：Archify 不再用来介绍功能，只作为这篇精读的视觉输出。
+- 服务器要求 Node.js ≥ 18 与 Archify CLI：设置 `ARCHIFY_CLI=/path/to/archify/bin/archify.mjs`，或把 pinned CLI 放到 `tools/archify/`。没装时 `visual_available=false`，按钮不出现，精读不受影响。
+- 生成是幂等的：同一份报告重复点击复用已有文件；报告变化后文件名带新哈希，旧文件会被清理。
+- 页面是静态 HTML，不含用户输入的可执行脚本；正文与报告文本按 Archify 的受限语法转义。
 
 ### 接口
 
@@ -328,11 +341,13 @@ curl -sS -X POST http://127.0.0.1:9090/mcp \
 | GET | `/api/deepread/status` | 功能开关、模型、搜索是否配置、额度状态 |
 | GET | `/api/articles/{id}/deepread` | 缓存的精读报告；没有时 404 |
 | POST | `/api/articles/{id}/deepread/stream` | 跑一次精读，SSE：`meta / phase / tool / read / search / report / done / error` |
+| POST | `/api/articles/{id}/deepread/visual` | 从缓存报告按需生成 Archify 图解版 → `{url, cached, bytes}` |
 | POST | `/api/deepread/search` | 只搜网，不调用 LLM：`{query, count?}` → 结构化结果 |
 
 ### 成本与缓存
 
-- 每篇 1 次 agent 运行（内部若干次工具/模型请求）+ 最多 4 次搜索；搜索条数由 `DEEPREAD_SEARCH_COUNT` 控制。
+- 每篇 1 次 agent 运行（内部若干次工具/模型请求）+ **0–4 次按需搜索**；搜索条数由 `DEEPREAD_SEARCH_COUNT` 控制。
+- 图解版只花一次本地 Node 渲染，不调用模型、不消耗搜索额度。
 - 成功后写入 MySQL `article_deepreads`，键是文章 id + 正文哈希；正文、标题或提示词/模型变化时才需要重跑，正常再次打开直接读缓存。
 - 「重新精读」需要二次确认；它覆盖缓存并重新消耗额度。
 - `DEEPSEEK_API_KEY` 缺失时，agent 不注册搜索工具，照常在 `limitations` 里写明「未联网」；MiniMax 额度耗尽时，精读入口显示恢复时间而不是报错堆栈。
@@ -347,9 +362,15 @@ python -m pip install --upgrade --target backend/_vendor "pydantic-ai-slim[opena
 
 API 启动时的幂等迁移会创建 `article_deepreads` 表。填 `DEEPSEEK_API_KEY` 并重启 radar-api 开启联网搜索；`DEEPREAD_ENABLED=0` + 重启是总开关，搜索 key 不影响离线精读。
 
-### 可视化说明
+图解版需要 Node.js ≥ 18 与 Archify CLI。可把它装到仓库的 `tools/archify/`（已 gitignore，运行时只读），API 会自动发现：
 
-一份由 [Archify](https://github.com/tt-a1i/archify) 生成的中文交互说明页：`frontend/public/visuals/deepread.html`（部署后 `/visuals/deepread.html`；源稿 `docs/visuals/deepread.archify.md`）。内容包括一次精读的 4 节点处理链、离线/联网两套路径、预算与降级、以及本次 aliyun 实测数据；精读面板的「精读是怎么工作的？」可直接打开。
+```bash
+mkdir -p tools
+git clone --depth 1 https://github.com/tt-a1i/archify.git tools/archify
+# 本次验证的版本是 3.3.2；也可以用 ARCHIFY_CLI 指向已有 checkout
+```
+
+没装时 `/api/deepread/status` 返回 `visual_available: false`，面板不显示「生成图解版」，精读本身不受影响。
 
 ## 部署（systemd）
 
