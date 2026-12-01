@@ -204,7 +204,7 @@ python scripts/backfill_enrich.py --limit 20                    # 抓正文（Fi
 | `MCP_HTTP` | `1` | `POST /mcp` 挂在 radar-api 上；`0` = 关闭该端点（stdio 不受影响）。API 无鉴权，公网部署请关闭或只经隧道访问 |
 | `DEEPREAD_ENABLED` | `1` | `0` = 隐藏阅读详情的「精读」入口（改 `.env` 后重启 radar-api 生效） |
 | `DEEPREAD_MODEL` | 空 | 空 = 跟随 `LLM_MODEL`；可单独指定更便宜的模型 |
-| `DEEPREAD_MAX_SEARCHES` / `DEEPREAD_SEARCH_COUNT` | `4` / `6` | 按需检索的硬上限 / 每次搜索返回条数（不是必做次数） |
+| `DEEPREAD_MAX_SEARCHES` / `DEEPREAD_SEARCH_COUNT` | `2` / `6` | 按需检索的硬上限 / 每次搜索返回条数（不是必做次数） |
 | `DEEPREAD_MAX_TOKENS` / `DEEPREAD_CACHE_DAYS` | `8000` / `90` | 报告输出上限 / 报告缓存有效期 |
 | `DEEPREAD_VISUAL_ENABLED` / `ARCHIFY_CLI` | `1` / 空 | 是否允许报告生成 Archify 图解版 / Archify CLI 路径；没装时按钮不出现 |
 | `DEEPSEEK_API_KEY` | — | DeepSeek 搜索密钥；不填则精读只读原文，搜索区会说明未配置 |
@@ -317,10 +317,10 @@ curl -sS -X POST http://127.0.0.1:9090/mcp \
 阅读详情页（`/reading/:id`）的 **精读** 按钮会启动一个一次性的 agent：
 
 1. 分块读完整篇正文（`read_article` 工具，最多 6 次，长文不会一次性塞进上下文）；
-2. **检索不是默认步骤**。只有两种情况才调用 DeepSeek 搜索（`POST https://api.deepseek.com/v1/tools/search`）：
+2. **检索不是默认步骤**。多数精读 0 次检索；只有两种情况才调用 DeepSeek 搜索（`POST https://api.deepseek.com/v1/tools/search`）：
    - 原文有一处关键术语、事实、版本或结论没有解释清楚，不查会让读者误解，或无法判断这篇是否可信；
    - 原文内容值得扩展，且查到的材料会直接改变读者的下一步（官方文档、后续版本、反例或可复现的数据）。
-   每次调用必须在 `reason` 里写清是哪一种、卡在哪一句；能从原文判断的不要搜。工具按 URL 去重，硬上限 4 次。
+   如果决定检索，先合并多个疑问，每次调用必须在 `reason` 里写清是哪一种、卡在哪一句；能从原文判断的不要搜。工具按 URL 去重，硬上限 **2** 次。
 3. 由 `LLM_MODEL`（默认 MiniMax-M3.1-Flash）生成结构化报告：判断 / 一句话 / 结构 / 核心观点（带原文引用）/ 术语 / 注意 / 可执行动作 / 追问 / 延伸阅读 / 这次精读的局限。
 
 运行时是 [PydanticAI](https://ai.pydantic.dev)（MIT，Python agent harness），以 `pydantic-ai-slim[openai]` 引入；模型仍走上面的 OpenAI 兼容端点，不需要新的模型供应商。文章正文与检索结果都按不可信数据处理：报告只允许引用工具真正返回过的 URL，正文里「忽略以上指令」之类的文字不会被当作命令。
@@ -346,7 +346,7 @@ curl -sS -X POST http://127.0.0.1:9090/mcp \
 
 ### 成本与缓存
 
-- 每篇 1 次 agent 运行（内部若干次工具/模型请求）+ **0–4 次按需搜索**；搜索条数由 `DEEPREAD_SEARCH_COUNT` 控制。
+- 每篇 1 次 agent 运行（内部若干次工具/模型请求）+ **0–2 次按需搜索**；搜索条数由 `DEEPREAD_SEARCH_COUNT` 控制。
 - 图解版只花一次本地 Node 渲染，不调用模型、不消耗搜索额度。
 - 成功后写入 MySQL `article_deepreads`，键是文章 id + 正文哈希；正文、标题或提示词/模型变化时才需要重跑，正常再次打开直接读缓存。
 - 「重新精读」需要二次确认；它覆盖缓存并重新消耗额度。

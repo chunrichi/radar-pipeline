@@ -323,6 +323,8 @@ def test_instructions_carry_article_context_and_injection_warning() -> None:
 def test_instructions_make_search_optional_and_explained() -> None:
     text = build_instructions(ARTICLE, search_available=True)
     assert "不是默认步骤" in text
+    assert "多数精读应该 0 次检索" in text
+    assert "最多检索 2 次" in text
     assert "reason" in text
     assert "2–3 次" not in text
     assert "按需使用" in text

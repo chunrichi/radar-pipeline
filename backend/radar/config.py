@@ -166,7 +166,7 @@ class Settings:
     deepread_prompt_version: str = os.getenv("DEEPREAD_PROMPT_VERSION", "dr2")
     # Hard caps per run. The tool refuses the (N+1)th call, so a model that
     # keeps searching can burn at most this many DeepSeek requests.
-    deepread_max_searches: int = int(os.getenv("DEEPREAD_MAX_SEARCHES", "4"))
+    deepread_max_searches: int = int(os.getenv("DEEPREAD_MAX_SEARCHES", "2"))
     deepread_search_count: int = int(os.getenv("DEEPREAD_SEARCH_COUNT", "6"))
     # The body is read through a tool, in chunks, so a 100k-character article
     # never has to sit in the prompt at once.

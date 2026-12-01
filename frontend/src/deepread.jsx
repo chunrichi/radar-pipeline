@@ -658,7 +658,7 @@ function Idle({ article, status, onStart }) {
         </div>
         <div>
           <dt>检索</dt>
-          <dd>按需 · ≤{status?.max_searches ?? 4} 次</dd>
+          <dd>按需 · ≤{status?.max_searches ?? 2} 次</dd>
         </div>
         <div>
           <dt>缓存</dt>

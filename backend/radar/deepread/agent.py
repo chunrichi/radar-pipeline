@@ -57,7 +57,7 @@ class DeepReadDeps:
     article: dict[str, Any]
     content: str
     search_client: DeepSeekSearch | None = None
-    max_searches: int = 4
+    max_searches: int = 2
     max_content: int = 60000
     chunk_chars: int = 12000
     reads: int = 0
@@ -137,7 +137,8 @@ async def search_web(
     扩展且会改变读者的下一步时才调用。reason 要写清是哪一种、卡在哪一句；
     没有理由的检索会被拒绝。query 用一句具体的检索词，一次只覆盖一个角度。
     返回 JSON：results 是去重后的结果列表（id/title/url/site/date/snippet/summary），
-    error 非空表示这次搜索失败（不要重复重试同一查询）。每次运行最多 4 次。
+    error 非空表示这次搜索失败（不要重复重试同一查询）。每次运行最多 2 次
+    （DEEPREAD_MAX_SEARCHES），多数精读应 0 次。
     """
     deps = ctx.deps
     if not deps.search_client or not deps.search_client.configured:
